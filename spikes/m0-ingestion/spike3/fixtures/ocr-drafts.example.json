@@ -1,0 +1,62 @@
+[
+  {
+    "sourceType": "ios_shortcut_ocr",
+    "sourceRef": "OCR-20261119-01",
+    "occurredAt": "2026-11-19T08:16:10+08:00",
+    "amountCents": 570,
+    "currency": "CNY",
+    "direction": "out",
+    "txType": "expense",
+    "merchant": "深圳通",
+    "accountHint": "招商银行(1234)",
+    "rawPayload": "支付宝\n付款成功\n付款给\n深圳通\n-5.70"
+  },
+  {
+    "sourceType": "ios_shortcut_ocr",
+    "sourceRef": "OCR-20261125-02",
+    "occurredAt": "2026-11-25T19:21:30+08:00",
+    "amountCents": 4500,
+    "currency": "CNY",
+    "direction": "out",
+    "txType": "expense",
+    "merchant": "美团外卖",
+    "accountHint": "招商银行(1234)",
+    "rawPayload": "微信支付\n支付成功\n美团外卖\n¥45.00"
+  },
+  {
+    "sourceType": "ios_shortcut_ocr",
+    "sourceRef": "OCR-20261213-03",
+    "occurredAt": "2026-12-13T18:31:00+08:00",
+    "amountCents": 4200,
+    "currency": "CNY",
+    "direction": "out",
+    "txType": "expense",
+    "merchant": "麦当劳",
+    "accountHint": "招商银行(1234)",
+    "rawPayload": "支付宝\n付款成功\n付款给\n麦当劳\n-42.00"
+  },
+  {
+    "sourceType": "ios_shortcut_ocr",
+    "sourceRef": "OCR-20261211-04",
+    "occurredAt": "2026-12-11T09:00:00+08:00",
+    "amountCents": 1880,
+    "currency": "CNY",
+    "direction": "out",
+    "txType": "expense",
+    "merchant": "瑞幸咖啡",
+    "accountHint": "零钱",
+    "rawPayload": "微信支付\n支付成功\n瑞幸咖啡\n¥18.80"
+  },
+  {
+    "sourceType": "ios_shortcut_ocr",
+    "sourceRef": "OCR-20261121-05",
+    "occurredAt": "2026-11-21T16:00:30+08:00",
+    "amountCents": 30000,
+    "currency": "CNY",
+    "direction": "out",
+    "txType": "expense",
+    "merchant": "中国石化加油站",
+    "accountHint": "招商银行(1234)",
+    "rawPayload": "招商银行\n交易详情\n中国石化加油站\n-300.00"
+  }
+]

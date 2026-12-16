@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "multi-source-ledger-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "observability": {
+    "enabled": true
+  },
+  // 线上 /api/health 的 environment 字段来源；避免部署后回传 "unknown"
+  "vars": {
+    "ENVIRONMENT": "production"
+  },
+  // 自订网域绑定方式（二选一）：
+  // 1) 推荐：部署后在 Cloudflare Dashboard → Workers & Pages → 本 Worker → Settings → Domains & Routes
+  //    绑定 Custom Domain（需网域已托管于 Cloudflare DNS）。
+  // 2) 或：把本文件完整复制为同目录的 wrangler.local.jsonc（已被根目录 .gitignore 忽略，不会入库），
+  //    在副本中加入 "routes": [{ "pattern": "<your-domain>", "custom_domain": true }]，
+  //    再以 `npx.cmd wrangler deploy --config wrangler.local.jsonc` 部署。
+  //    注意：Wrangler 不会自动合并 wrangler.jsonc 与 wrangler.local.jsonc，只写 routes 的独立文件无法直接部署。
+  //    注意：custom_domain 的 pattern 只能是纯主机名，严禁包含路径或通配符（如 /api/* 会被 Cloudflare API 拒绝）。
+  // 注意：*.workers.dev 在部分网络环境下会被阻断，M0 Spike 1 必须使用自订网域。
+
+  // M1 已啟用線上 D1（APAC），Schema 遷移位於 apps/api/migrations/
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ledger-db",
+      "database_id": "<YOUR_D1_DATABASE_ID>",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

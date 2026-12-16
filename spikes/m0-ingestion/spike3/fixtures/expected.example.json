@@ -1,0 +1,111 @@
+{
+  "description": "手工精算的独立预期值（100% 合成脱敏夹具）",
+  "finalTransactionCount": 24,
+  "totalExpenseCents": 142610,
+  "transferCents": 450000,
+  "refundCents": 39800,
+  "incomeCents": 1200000,
+  "pendingReviewCount": 0,
+  "enrichedMerchants": [
+    "瑞幸咖啡",
+    "美团外卖",
+    "拼多多",
+    "深圳通",
+    "饿了么",
+    "海底捞",
+    "麦当劳",
+    "滴滴出行"
+  ],
+  "enrichedFromGateways": [
+    "财付通-微信支付",
+    "支付宝(中国)网络技术有限公司",
+    "网联协议支付"
+  ],
+  "groups": [
+    [
+      "wechat_csv:420000202611180001",
+      "bank_csv:B202611180001"
+    ],
+    [
+      "wechat_csv:420000202611180002",
+      "bank_csv:B202611180002"
+    ],
+    [
+      "wechat_csv:420000202611200003"
+    ],
+    [
+      "wechat_csv:420000202611200004"
+    ],
+    [
+      "wechat_csv:420000202611250005",
+      "bank_csv:B202611250003",
+      "ios_shortcut_ocr:OCR-20261125-02"
+    ],
+    [
+      "wechat_csv:420000202611270006",
+      "bank_csv:B202611270004"
+    ],
+    [
+      "wechat_csv:420000202611280007"
+    ],
+    [
+      "wechat_csv:420000202612010008"
+    ],
+    [
+      "wechat_csv:420000202612050009"
+    ],
+    [
+      "wechat_csv:420000202612100011"
+    ],
+    [
+      "wechat_csv:420000202612120012",
+      "bank_csv:B202612120009"
+    ],
+    [
+      "alipay_csv:202611190000100001",
+      "bank_csv:B202611190005",
+      "ios_shortcut_ocr:OCR-20261119-01"
+    ],
+    [
+      "alipay_csv:202611220000100002"
+    ],
+    [
+      "alipay_csv:202611240000100003",
+      "bank_csv:B202611240006"
+    ],
+    [
+      "alipay_csv:202611260000100004"
+    ],
+    [
+      "alipay_csv:202611290000100005"
+    ],
+    [
+      "alipay_csv:202611300000100006"
+    ],
+    [
+      "alipay_csv:202612030000100007",
+      "bank_csv:B202612030007"
+    ],
+    [
+      "alipay_csv:202612090000100009"
+    ],
+    [
+      "alipay_csv:202612130000100010",
+      "bank_csv:B202612130008",
+      "ios_shortcut_ocr:OCR-20261213-03"
+    ],
+    [
+      "bank_csv:B202611210010",
+      "ios_shortcut_ocr:OCR-20261121-05"
+    ],
+    [
+      "bank_csv:B202612020011"
+    ],
+    [
+      "bank_csv:B202612050012"
+    ],
+    [
+      "ios_shortcut_ocr:OCR-20261211-04"
+    ]
+  ]
+}

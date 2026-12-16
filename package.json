@@ -1,0 +1,23 @@
+{
+  "name": "multi-source-ledger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace=@ledger/api run dev",
+    "dev:web": "npm --workspace=@ledger/web run dev",
+    "typecheck": "npm --workspace=@ledger/core run typecheck && npm --workspace=@ledger/api run typecheck && npm --workspace=@ledger/web run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "npm --workspace=@ledger/web run build",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

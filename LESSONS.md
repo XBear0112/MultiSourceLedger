@@ -1,0 +1,65 @@
+# LESSONS.md — 项目教训库
+
+> 由 Agent 维护。每次踩坑都要留下「现象 → 根因 → 修复 → 预防」四要素，让同一个坑不再被踩第二次。
+
+## 检索约定
+
+- 每个新任务**开始前**先检索本文件（按模块名 / 关键字），命中项的「预防」直接进入本次检查清单。
+- 「影响范围」字段用于按模块定位，是检索的主要维度。
+- 条目只增不删；问题真正解决后将「状态」标为 `已闭环`。
+- 同一根因出现**第 2 次**，必须升级为自动化防线（测试 / 断言 / Linter / Hook / 脚本），并在条目中注明自动化防线位置。
+
+## 条目模板
+
+每条独立成节，按下列格式填写：
+
+```markdown
+### [YYYY-MM-DD] 简短标题
+
+- **状态**：待闭环 | 已闭环
+- **现象**：客观描述观察到的错误、触发方式与影响范围
+- **根因**：第一性原理层面的因果链——为什么必然错（不写「忘了」「手滑」）
+- **修复**：本次采取的具体动作，标注 `文件:行`
+- **预防**：可复用的规则或自动化防线，能被下次直接执行
+- **影响范围**：涉及的模块、命令、场景关键字
+```
+
+---
+
+<!-- 在此下方按时间顺序追加条目 -->
+
+### [2026-12-15] Monorepo 子包 tsconfig 未显式指定 types 导致 TS2688 与跨端 crypto 声明冲突
+
+- **状态**：已闭环
+- **现象**：运行 `npm.cmd run typecheck` 时，`@ledger/core` 报 `TS2688: Cannot find type definition file for 'babel__generator'`；`@ledger/api` 引用 `@ledger/core` 时报 `Property 'crypto' does not exist on type 'typeof globalThis'`。
+- **根因**：① npm workspaces 下子包 `tsconfig.json` 未显式声明 `types` 时，TypeScript 默认递归扫描根 `node_modules/@types/*` 并加载不完整的传递类型包；② `@cloudflare/workers-types` 仅声明了全局标识符 `crypto` 而未将其扩展至 `typeof globalThis`。
+- **修复**：在 `packages/core/tsconfig.json:5` 显式配置 `"types": []`，在 `apps/web/tsconfig.json:6` 配置 `"types": ["vite/client"]`；将 `packages/core/src/ingestion/fingerprint.ts:68` 的 `globalThis.crypto.subtle` 改为标准全局 `crypto.subtle`。
+- **预防**：新建任意 workspace 子包时必须在 `tsconfig.json` 显式设置 `types` 白名单；跨 Workers／浏览器／Node 的共享代码一律使用标准全局 `crypto.subtle` 并以 `npm.cmd run typecheck` 门禁验证。
+- **影响范围**：`tsconfig.json`、`packages/core`、`apps/api`、`apps/web`、`npm.cmd run typecheck`
+
+### [2026-12-15] 兜底型解析器的 `canParse()` 必须先排除平台专属插件
+
+- **状态**：已闭环
+- **现象**：`bankCsvParser.canParse(alipayCsv)` 回 `true`，支付宝账单被误路由给通用银行解析器，商户、分类与单号字段错位。
+- **根因**：银行兜底适配器的必需列别名（`交易时间`／`交易对方`／`金额`）与支付宝新版表头完全重叠，单看「是否包含必需列」无法区分来源；兜底型插件若不先让位给专属插件，必然在共用列名上误判。
+- **修复**：`packages/core/src/parsers/bank-csv.ts` 的 `canParse()` 先调用 `wechatCsvParser.canParse`／`alipayCsvParser.canParse`，命中即回 `false`。
+- **预防**：任何「兜底／通用」解析器都必须把专属插件的 `canParse` 作为前置排除条件；新增平台解析器时同步补一条「兜底解析器不误判」回归测试（见 `tests/core/parsers.test.ts` 的「回归：bankCsvParser 不误判平台专属账单」）。
+- **影响范围**：`packages/core/src/parsers/bank-csv.ts`、`tests/core/parsers.test.ts`、解析器路由
+
+### [2026-12-15] 平台账单的退款状态不可覆写「收/支 = 支出」方向
+
+- **状态**：已闭环
+- **现象**：支付宝原始支出列（`收/支 = 支出`、`交易状态 = 退款成功／已全额退款`）被翻转为 `in/refund`，同一笔消费在支出与退款两列各记一次流入。
+- **根因**：分类逻辑把「状态含退款」当作最高优先级条件，先于 `收/支` 判断；但平台导出中退款状态只是后续事件标记，原始支出列的方向仍由 `收/支` 决定，状态关键词不足以推翻方向字段。
+- **修复**：`packages/core/src/parsers/alipay-csv.ts` 退款分支加上 `io !== "支出"` 前置条件，支出列维持 `out/expense`。
+- **预防**：方向一律以平台显式字段（`收/支`）为准，语义关键词只能补充 `txType`，不可覆写 `direction`；回归测试见 `tests/core/parsers.test.ts` 的「回归：支付宝原始支出列不被翻转为退款」。
+- **影响范围**：`packages/core/src/parsers/alipay-csv.ts`、`tests/core/parsers.test.ts`、对帐金额
+
+### [2026-12-15] 新版微信账单导出为 `.xlsx`（含 Excel 序列日期），解析器未命中表头不可静默回空
+
+- **状态**：已闭环
+- **现象**：以 `--wechat wechat.xlsx` 跑 Spike 3 得到 `totalInput: 0` 且 `warnings: []`，看不出任何失败迹象。
+- **根因**：① 新版微信「用于个人对帐」导出已改为 `.xlsx`，脚本把 ZIP 二进制当 CSV 文本解码，表头必然找不到；② 解析器在 `headerIndex < 0` 时直接回传空 `drafts` 与空 `warnings`，使「输入不是 CSV」与「输入是空档」无法区分，错误被静默吞掉。
+- **修复**：新增零依赖跨端解析器 `packages/core/src/parsers/xlsx-utils.ts`（ZIP central directory + `DecompressionStream("deflate-raw")` + XML 实体反转义 + 稀疏单元格定位）；`packages/core/src/parsers/csv-utils.ts` 的 `normalizeCsvDateTime` 增加 Excel 1900 序列号分支；`wechat-csv.ts`／`alipay-csv.ts`／`bank-csv.ts` 在非空输入找不到表头时发出 `header_not_found` 警告；`spikes/m0-ingestion/spike3/evaluate.mjs` 以 `readStatementText()` 自动侦测 `.xlsx`。
+- **预防**：① 任何解析器在非空输入下「零草稿且零警告」视为缺陷，必须发出警告；② 新增输入格式先问「用户实际导出的是什么容器」，不要假设只有 CSV；③ 自动化防线：`tests/core/xlsx-parser.test.ts`（100% 记忆体合成 `.xlsx`，禁止读 `private/`）与 `tests/core/parsers.test.ts` 的序列号日期／`header_not_found` 断言。
+- **影响范围**：`packages/core/src/parsers/xlsx-utils.ts`、`csv-utils.ts`、`wechat-csv.ts`、`alipay-csv.ts`、`bank-csv.ts`、`spikes/m0-ingestion/spike3/evaluate.mjs`、`tests/core/xlsx-parser.test.ts`

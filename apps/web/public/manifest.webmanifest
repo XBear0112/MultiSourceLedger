@@ -1,0 +1,9 @@
+{
+  "name": "MultiSourceLedger",
+  "short_name": "多源记账",
+  "description": "基于标准入账端口的零运维个人记账本",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a"
+}

@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+.vite/
+.wrangler/
+
+# Local secrets & runtime databases
+wrangler.local.jsonc
+.dev.vars
+.env
+.env.*
+!.env.example
+!.dev.vars.example
+*.db
+*.sqlite
+*.sqlite3
+
+# Private real financial statements & personal screenshots (NEVER commit)
+spikes/m0-ingestion/private/
+*.private.csv
+*.private.xlsx
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log

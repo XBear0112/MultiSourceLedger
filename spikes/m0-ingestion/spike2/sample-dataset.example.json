@@ -1,0 +1,249 @@
+{
+  "note": "100% 合成脱敏样本（Synthetic / fully anonymized），仅用于 M0 Spike 2 解析器自检，绝不含任何真实个人账单数据。",
+  "thresholds": {
+    "minExactMatchRate": 0.9,
+    "maxEndToEndMs": 5000
+  },
+  "samples": [
+    {
+      "id": "wechat-success-fallback-time",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-15T12:31:10+08:00",
+      "endToEndMs": 2400,
+      "rawText": "9:41\n5G\n100%\n微信支付\n支付成功\n瑞幸咖啡（示例店）\n¥18.80\n完成",
+      "expected": {
+        "amountCents": 1880,
+        "occurredAt": "2026-12-15T12:31:10+08:00",
+        "merchant": "瑞幸咖啡（示例店）"
+      }
+    },
+    {
+      "id": "wechat-discount-interference",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-16T09:05:00+08:00",
+      "endToEndMs": 2600,
+      "rawText": "微信支付\n支付成功\n星巴克咖啡（示例）\n原价 ¥26.00\n已优惠 ¥7.20\n实付金额\n¥18.80\n支付方式\n零钱\n完成",
+      "expected": {
+        "amountCents": 1880,
+        "occurredAt": "2026-12-16T09:05:00+08:00",
+        "merchant": "星巴克咖啡（示例）"
+      }
+    },
+    {
+      "id": "wechat-bill-detail",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-14T19:00:00+08:00",
+      "endToEndMs": 2800,
+      "rawText": "微信支付\n账单详情\n商户全称\n美团外卖（示例）\n交易时间\n2026-12-14 18:42:07\n交易金额\n-32.50\n支付方式\n招商银行信用卡(1234)\n交易单号\n420000202612140001234567",
+      "expected": {
+        "amountCents": 3250,
+        "occurredAt": "2026-12-14T18:42:07+08:00",
+        "merchant": "美团外卖（示例）"
+      }
+    },
+    {
+      "id": "wechat-refund",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-13T11:00:00+08:00",
+      "endToEndMs": 2500,
+      "rawText": "微信支付\n退款成功\n退款金额\n¥45.00\n收款方\n拼多多（示例）\n交易时间\n2026-12-13 10:15:30",
+      "expected": {
+        "amountCents": 4500,
+        "occurredAt": "2026-12-13T10:15:30+08:00",
+        "merchant": "拼多多（示例）"
+      }
+    },
+    {
+      "id": "alipay-pay-success",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-12T19:20:00+08:00",
+      "endToEndMs": 2300,
+      "rawText": "支付宝\n付款成功\n付款给\n盒马鲜生（示例）\n-58.90\n付款方式\n花呗\n9:41",
+      "expected": {
+        "amountCents": 5890,
+        "occurredAt": "2026-12-12T19:20:00+08:00",
+        "merchant": "盒马鲜生（示例）"
+      }
+    },
+    {
+      "id": "alipay-bill-yuan",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-11T08:30:00+08:00",
+      "endToEndMs": 2700,
+      "rawText": "支付宝\n账单详情\n商品说明\n滴滴出行（示例）\n交易时间 2026-12-11 08:05:12\n金额：23.50元\n交易单号 2026121100001234",
+      "expected": {
+        "amountCents": 2350,
+        "occurredAt": "2026-12-11T08:05:12+08:00",
+        "merchant": "滴滴出行（示例）"
+      }
+    },
+    {
+      "id": "alipay-yuebao-transfer",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-10T09:30:00+08:00",
+      "endToEndMs": 2550,
+      "rawText": "支付宝\n余额宝转入\n收款方\n余额宝（示例）\n交易金额\n1000.00\n交易时间\n2026-12-10 09:00:00",
+      "expected": {
+        "amountCents": 100000,
+        "occurredAt": "2026-12-10T09:00:00+08:00",
+        "merchant": "余额宝（示例）"
+      }
+    },
+    {
+      "id": "alipay-income",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-09T15:00:00+08:00",
+      "endToEndMs": 2450,
+      "rawText": "支付宝\n收款成功\n已收款\n对方户名\n示例设计工作室\n+128.00\n交易时间\n2026-12-09 14:22:41",
+      "expected": {
+        "amountCents": 12800,
+        "occurredAt": "2026-12-09T14:22:41+08:00",
+        "merchant": "示例设计工作室"
+      }
+    },
+    {
+      "id": "cmb-app-detail",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-08T13:00:00+08:00",
+      "endToEndMs": 2900,
+      "rawText": "招商银行\n交易详情\n商户名称\n全家便利店（示例）\n交易金额\nRMB 56.00\n交易时间\n2026/12/08 12:30:18\n交易卡号\n尾号1234",
+      "expected": {
+        "amountCents": 5600,
+        "occurredAt": "2026-12-08T12:30:18+08:00",
+        "merchant": "全家便利店（示例）"
+      }
+    },
+    {
+      "id": "icbc-app-expense",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-07T18:00:00+08:00",
+      "endToEndMs": 2650,
+      "rawText": "工商银行\n支出120.00元\n消费商户\n永辉超市（示例）\n交易时间\n2026.12.07 17:45",
+      "expected": {
+        "amountCents": 12000,
+        "occurredAt": "2026-12-07T17:45:00+08:00",
+        "merchant": "永辉超市（示例）"
+      }
+    },
+    {
+      "id": "ccb-sms-no-year",
+      "sourceType": "ios_shortcut_sms",
+      "capturedAt": "2026-12-15T12:35:00+08:00",
+      "endToEndMs": 1800,
+      "rawText": "【建设银行】您尾号5678的储蓄卡12月15日12:30消费人民币35.50元，商户：全家便利店（示例）。",
+      "expected": {
+        "amountCents": 3550,
+        "occurredAt": "2026-12-15T12:30:00+08:00",
+        "merchant": "全家便利店（示例）"
+      }
+    },
+    {
+      "id": "boc-sms-cross-year",
+      "sourceType": "ios_shortcut_sms",
+      "capturedAt": "2027-01-01T09:00:00+08:00",
+      "endToEndMs": 1900,
+      "rawText": "【中国银行】您尾号4321的信用卡12月31日20:15支出88.00元，商户：京东商城（示例）。",
+      "expected": {
+        "amountCents": 8800,
+        "occurredAt": "2026-12-31T20:15:00+08:00",
+        "merchant": "京东商城（示例）"
+      }
+    },
+    {
+      "id": "bocom-sms-income",
+      "sourceType": "ios_shortcut_sms",
+      "capturedAt": "2026-12-10T10:20:00+08:00",
+      "endToEndMs": 1750,
+      "rawText": "【交通银行】您尾号8765的储蓄卡12月10日10:05入账人民币5200.00元，对方户名：示例科技公司。",
+      "expected": {
+        "amountCents": 520000,
+        "occurredAt": "2026-12-10T10:05:00+08:00",
+        "merchant": "示例科技公司"
+      }
+    },
+    {
+      "id": "pingan-credit-card-repay",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-06T12:00:00+08:00",
+      "endToEndMs": 2600,
+      "rawText": "平安银行\n信用卡还款\n交易金额\n3000.00\n交易时间\n2026-12-06 11:11:11\n对方户名\n平安银行信用卡",
+      "expected": {
+        "amountCents": 300000,
+        "occurredAt": "2026-12-06T11:11:11+08:00",
+        "merchant": "平安银行信用卡"
+      }
+    },
+    {
+      "id": "cib-sms-inline-merchant",
+      "sourceType": "ios_shortcut_sms",
+      "capturedAt": "2026-12-05T20:00:00+08:00",
+      "endToEndMs": 1850,
+      "rawText": "【兴业银行】您尾号1111的信用卡12月05日19:30在美团外卖（示例）消费人民币42.60元。",
+      "expected": {
+        "amountCents": 4260,
+        "occurredAt": "2026-12-05T19:30:00+08:00",
+        "merchant": "美团外卖（示例）"
+      }
+    },
+    {
+      "id": "citic-sms-pay-to",
+      "sourceType": "ios_shortcut_sms",
+      "capturedAt": "2026-12-04T09:00:00+08:00",
+      "endToEndMs": 1800,
+      "rawText": "【中信银行】您尾号2222的储蓄卡12月04日08:45向瑞幸咖啡（示例）支付人民币15.80元。",
+      "expected": {
+        "amountCents": 1580,
+        "occurredAt": "2026-12-04T08:45:00+08:00",
+        "merchant": "瑞幸咖啡（示例）"
+      }
+    },
+    {
+      "id": "spdb-app-paid-amount",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-03T17:00:00+08:00",
+      "endToEndMs": 2750,
+      "rawText": "浦发银行\n交易详情\n消费商户\n屈臣氏（示例）\n原价 ¥88.00\n实付金额 ¥66.00\n交易时间 2026-12-03 16:20:00",
+      "expected": {
+        "amountCents": 6600,
+        "occurredAt": "2026-12-03T16:20:00+08:00",
+        "merchant": "屈臣氏（示例）"
+      }
+    },
+    {
+      "id": "cmbc-sms-dash-date",
+      "sourceType": "ios_shortcut_sms",
+      "capturedAt": "2026-12-02T13:10:00+08:00",
+      "endToEndMs": 1700,
+      "rawText": "【民生银行】您尾号3333的储蓄卡12-02 13:05消费人民币26.00元，商户：罗森便利店（示例）。",
+      "expected": {
+        "amountCents": 2600,
+        "occurredAt": "2026-12-02T13:05:00+08:00",
+        "merchant": "罗森便利店（示例）"
+      }
+    },
+    {
+      "id": "ceb-app-transfer-out",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-12-01T10:30:00+08:00",
+      "endToEndMs": 2600,
+      "rawText": "光大银行\n转账到银行卡\n交易对方\n示例张三\n交易金额\n500.00\n交易时间\n2026-12-01 10:00:00",
+      "expected": {
+        "amountCents": 50000,
+        "occurredAt": "2026-12-01T10:00:00+08:00",
+        "merchant": "示例张三"
+      }
+    },
+    {
+      "id": "wechat-withdraw-transfer",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "2026-11-30T21:30:00+08:00",
+      "endToEndMs": 2500,
+      "rawText": "微信支付\n零钱提现\n收款方\n招商银行（1234）\n交易金额\n200.00\n交易时间\n2026-11-30 21:00:00",
+      "expected": {
+        "amountCents": 20000,
+        "occurredAt": "2026-11-30T21:00:00+08:00",
+        "merchant": "招商银行（1234）"
+      }
+    }
+  ]
+}

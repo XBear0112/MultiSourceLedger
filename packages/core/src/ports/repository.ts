@@ -1,0 +1,96 @@
+import type {
+  Category,
+  ClassificationRule,
+  ImportBatchRecord,
+  SessionRecord,
+  Transaction,
+  TxDirection,
+  TxStatus,
+  TxType,
+  WebhookTokenSummary,
+} from "../domain/transaction.ts";
+
+export interface TransactionFilter {
+  from?: string;
+  to?: string;
+  status?: TxStatus;
+  txType?: TxType;
+  categoryId?: string;
+  accountId?: string;
+  keyword?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface UpsertIngestResult {
+  action: "inserted" | "skipped_duplicate" | "merged_draft";
+  transaction: Transaction;
+}
+
+export interface WindowCandidateQuery {
+  direction: TxDirection;
+  amountCents: number;
+  currency: string;
+  /** 放宽后的窗口下界（ISO-8601） */
+  fromIso: string;
+  /** 放宽后的窗口上界（ISO-8601） */
+  toIso: string;
+}
+
+export interface ImportBatchStatsUpdate {
+  id: string;
+  totalCount: number;
+  insertedCount: number;
+  skippedCount: number;
+  mergedCount: number;
+}
+
+/**
+ * 持久化仓储接缝：
+ * 生产环境由 Cloudflare D1 适配器实现，离线运行与单测由本地 SQLite / 内存适配器实现。
+ */
+export interface LedgerRepository {
+  findBySourceHash(sourceHash: string): Promise<Transaction | null>;
+  insertTransaction(tx: Transaction): Promise<void>;
+  listTransactions(filter: TransactionFilter): Promise<Transaction[]>;
+
+  getTransactionById(id: string): Promise<Transaction | null>;
+  findWindowCandidates(params: WindowCandidateQuery): Promise<Transaction[]>;
+  updateTransaction(tx: Transaction): Promise<void>;
+  countTransactions(filter: TransactionFilter): Promise<number>;
+
+  insertImportBatch(batch: ImportBatchRecord): Promise<void>;
+  /** 可选：回写批次统计（未实现的适配器可省略） */
+  updateImportBatchStats?(stats: ImportBatchStatsUpdate): Promise<void>;
+
+  createSession(session: { id: string; tokenHash: string; expiresAt: string; createdAt: string }): Promise<void>;
+  findValidSessionByHash(tokenHash: string, nowIso: string): Promise<SessionRecord | null>;
+  deleteSessionByHash(tokenHash: string): Promise<void>;
+
+  createWebhookToken(token: {
+    id: string;
+    label: string;
+    tokenHash: string;
+    tokenPrefix: string;
+    createdAt: string;
+  }): Promise<void>;
+  listWebhookTokens(): Promise<WebhookTokenSummary[]>;
+  findActiveWebhookTokenByHash(tokenHash: string): Promise<{ id: string; label: string } | null>;
+  touchWebhookTokenUsage(id: string, nowIso: string): Promise<void>;
+  revokeWebhookToken(id: string, nowIso: string): Promise<boolean>;
+  revokeAllWebhookTokens(nowIso: string): Promise<number>;
+
+  // ---- 分类与自动分类规则（可选接缝：既有内存 mock 未实现时不致破坏） ----
+  createCategory?(category: Category): Promise<void>;
+  listCategories?(): Promise<Category[]>;
+  getCategoryById?(id: string): Promise<Category | null>;
+
+  createClassificationRule?(rule: ClassificationRule): Promise<void>;
+  listClassificationRules?(options?: { enabledOnly?: boolean }): Promise<ClassificationRule[]>;
+  getClassificationRuleById?(id: string): Promise<ClassificationRule | null>;
+  updateClassificationRule?(rule: ClassificationRule): Promise<void>;
+  deleteClassificationRule?(id: string): Promise<boolean>;
+
+  /** 仅 category_id IS NULL AND status != 'archived' 的流水 */
+  listUncategorizedTransactions?(): Promise<Transaction[]>;
+}

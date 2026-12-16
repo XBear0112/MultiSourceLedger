@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
