@@ -176,12 +176,14 @@ function buildWhere(filter: TransactionFilter): { clause: string; params: unknow
   const conditions: string[] = [];
   const params: unknown[] = [];
 
+  // 跨时区安全：occurred_at 可能混存 +08:00 与 Z，纯字典序比较会漏查/错排，
+  // 一律折算为儒略日做真实时间比较。
   if (filter.from) {
-    conditions.push("occurred_at >= ?");
+    conditions.push("julianday(occurred_at) >= julianday(?)");
     params.push(filter.from);
   }
   if (filter.to) {
-    conditions.push("occurred_at <= ?");
+    conditions.push("julianday(occurred_at) <= julianday(?)");
     params.push(filter.to);
   }
   if (filter.status) {
@@ -300,7 +302,7 @@ export class SqlLedgerRepository implements LedgerRepository {
     const limit = filter.limit ?? 50;
     const offset = filter.offset ?? 0;
     const rows = await this.executor.all<Row>(
-      `SELECT * FROM transactions${clause} ORDER BY occurred_at DESC, created_at DESC LIMIT ? OFFSET ?`,
+      `SELECT * FROM transactions${clause} ORDER BY julianday(occurred_at) DESC, created_at DESC LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     );
     return rows.map(mapTransaction);
@@ -634,6 +636,20 @@ export class SqlLedgerRepository implements LedgerRepository {
     }
     await this.executor.run("UPDATE transactions SET account_id = NULL WHERE account_id = ?", [id]);
     await this.executor.run("DELETE FROM accounts WHERE id = ?", [id]);
+    return true;
+  }
+
+  /**
+   * 永久删除单笔流水：显式先清来源指纹再删主表（不依赖 PRAGMA foreign_keys 是否启用，行为一致）。
+   * 删除后该交易的 source_hash 彻底释放，允许重新导入误删或测试账单。
+   */
+  async deleteTransaction(id: string): Promise<boolean> {
+    const row = await this.executor.first<Row>("SELECT id FROM transactions WHERE id = ?", [id]);
+    if (!row) {
+      return false;
+    }
+    await this.executor.run("DELETE FROM transaction_source_hashes WHERE transaction_id = ?", [id]);
+    await this.executor.run("DELETE FROM transactions WHERE id = ?", [id]);
     return true;
   }
 

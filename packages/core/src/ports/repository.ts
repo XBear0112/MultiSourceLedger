@@ -115,4 +115,7 @@ export interface LedgerRepository {
 
   /** 手动合并后把被归档流水的来源指纹改指向主交易，保证重汇时幂等命中主交易 */
   reassignSourceHashes?(fromTransactionId: string, toTransactionId: string): Promise<void>;
+
+  /** 永久删除单笔流水并同步释放来源指纹（未实现的适配器可省略） */
+  deleteTransaction?(id: string): Promise<boolean>;
 }

@@ -25,6 +25,10 @@ export interface OverviewPageProps {
   loading: boolean;
   onNavigate: (tab: NavTab) => void;
   onQuickAdd: () => void;
+  /** 手动重拉（外部上传新账单后立即同步） */
+  onRefresh: () => void;
+  /** 点击最近流水直接打开详情 / 编辑 / 删除抽屉 */
+  onSelectTransaction: (tx: Transaction) => void;
 }
 
 export function OverviewPage({
@@ -40,6 +44,8 @@ export function OverviewPage({
   loading,
   onNavigate,
   onQuickAdd,
+  onRefresh,
+  onSelectTransaction,
 }: OverviewPageProps) {
   const summary = useMemo(
     () => summarizeLedgerTransactions(monthTransactions),
@@ -71,9 +77,19 @@ export function OverviewPage({
 
   return (
     <div className="space-y-6">
-      <div className="flex items-baseline justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h2 className="text-xl font-semibold">报表总览</h2>
-        <span className="text-xs text-slate-500 dark:text-slate-400">{monthLabel}</span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-slate-500 dark:text-slate-400">{monthLabel}</span>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onRefresh}
+            className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+          >
+            {loading ? "刷新中…" : "刷新"}
+          </button>
+        </div>
       </div>
 
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -161,7 +177,12 @@ export function OverviewPage({
         ) : (
           <ul className="divide-y divide-slate-100 dark:divide-slate-800">
             {recent.map((tx) => (
-              <li key={tx.id} className="flex items-center justify-between gap-3 px-4 py-3">
+              <li key={tx.id}>
+                <button
+                  type="button"
+                  onClick={() => onSelectTransaction(tx)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                >
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium">
                     {tx.merchant.trim() === "" ? "（未填写商户）" : tx.merchant}
@@ -190,6 +211,7 @@ export function OverviewPage({
                 >
                   {formatTxAmount(tx)}
                 </div>
+                </button>
               </li>
             ))}
           </ul>

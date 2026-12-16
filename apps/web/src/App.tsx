@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCents, type Account, type Category, type Transaction } from "@ledger/core";
 import {
   ApiError,
@@ -20,6 +20,7 @@ import { QuickAddDrawer } from "./components/QuickAddDrawer";
 import { InboxPage } from "./components/InboxPage";
 import { TransactionsPage } from "./components/TransactionsPage";
 import { SettingsPage } from "./components/SettingsPage";
+import { TransactionEditDrawer } from "./components/TransactionEditDrawer";
 
 type AuthStatus = "loading" | "unauthenticated" | "ready";
 
@@ -68,6 +69,10 @@ export function App() {
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [overviewEditing, setOverviewEditing] = useState<Transaction | null>(null);
+  /** 上次发起拉取的时间戳：用于 PWA 切回前景时的节流判断 */
+  const lastFetchAtRef = useRef(0);
+  const prevTabRef = useRef<NavTab>("overview");
 
   const api: ApiClient = useMemo(
     () =>
@@ -129,6 +134,7 @@ export function App() {
     }
     let cancelled = false;
     setDataLoading(true);
+    lastFetchAtRef.current = Date.now();
     const range = getCurrentMonthRange();
 
     (async () => {
@@ -190,6 +196,41 @@ export function App() {
   const onDataChanged = useCallback(() => {
     setRefreshKey((key) => key + 1);
   }, []);
+
+  /** 切回「报表总览」分页时自动重拉，避免停留在旧缓存 */
+  useEffect(() => {
+    if (authStatus !== "ready") {
+      prevTabRef.current = activeTab;
+      return;
+    }
+    if (prevTabRef.current !== "overview" && activeTab === "overview") {
+      onDataChanged();
+    }
+    prevTabRef.current = activeTab;
+  }, [activeTab, authStatus, onDataChanged]);
+
+  /**
+   * PWA 切回前景自动重拉：iPhone 敲背截屏上传后切回 App 即刻同步最新账单与收件匣数字。
+   * 距上次拉取不足 3 秒则跳过，避免与刚结束的写入互相叠加。
+   */
+  useEffect(() => {
+    if (authStatus !== "ready" || typeof document === "undefined") {
+      return;
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      if (Date.now() - lastFetchAtRef.current < 3000) {
+        return;
+      }
+      onDataChanged();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [authStatus, onDataChanged]);
 
   /** 共用通知回调：合并 / 确认 / 建规则回溯 / 批量更新统一即时提示 */
   const showToast = useCallback((text: string) => {
@@ -385,6 +426,8 @@ export function App() {
             loading={dataLoading}
             onNavigate={setActiveTab}
             onQuickAdd={() => setQuickAddOpen(true)}
+            onRefresh={onDataChanged}
+            onSelectTransaction={(tx) => setOverviewEditing(tx)}
           />
         )}
 
@@ -469,6 +512,25 @@ export function App() {
         onClose={() => setQuickAddOpen(false)}
         onSaved={handleQuickAddSaved}
         onNavigateSettings={() => setActiveTab("settings")}
+      />
+
+      {/* 总览页共用的详情 / 编辑 / 删除抽屉 */}
+      <TransactionEditDrawer
+        transaction={overviewEditing}
+        api={api}
+        categories={shared.categories}
+        accounts={shared.accounts}
+        onClose={() => setOverviewEditing(null)}
+        onUpdated={() => {
+          setOverviewEditing(null);
+          showToast("已保存修改");
+          onDataChanged();
+        }}
+        onDeleted={() => {
+          setOverviewEditing(null);
+          showToast("已删除流水");
+          onDataChanged();
+        }}
       />
 
       {toast && (

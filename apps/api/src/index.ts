@@ -1569,6 +1569,22 @@ export function createApp(deps: AppDeps = {}) {
     return c.json({ ok: true, updatedCount, notFoundIds });
   });
 
+  app.delete("/api/transactions/:id", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    if (!repo.deleteTransaction) {
+      return c.json({ ok: false, error: "Delete is not supported by this repository" }, 501);
+    }
+    const deleted = await repo.deleteTransaction(c.req.param("id"));
+    if (!deleted) {
+      return c.json({ ok: false, error: "Transaction not found" }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
   app.get("/api/transactions/:id", async (c) => {
     const guard = await guardMutations(c);
     if (!guard.repo) {

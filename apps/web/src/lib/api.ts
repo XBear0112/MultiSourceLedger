@@ -279,6 +279,7 @@ export interface ApiClient {
   getTransaction(id: string): Promise<{ ok: true; transaction: Transaction }>;
   createTransaction(input: CreateTransactionInput): Promise<CreateTransactionResponse>;
   updateTransaction(id: string, patch: UpdateTransactionPatch): Promise<{ ok: true; transaction: Transaction }>;
+  deleteTransaction(id: string): Promise<OkResponse>;
   batchUpdateTransactions(input: BatchUpdateInput): Promise<BatchUpdateResponse>;
   mergeTransaction(targetId: string, input: MergeTransactionInput): Promise<MergeTransactionResponse>;
 
@@ -410,6 +411,8 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         `/api/transactions/${encodeURIComponent(id)}`,
         { method: "PATCH", body: patch },
       ),
+    deleteTransaction: (id: string) =>
+      request<OkResponse>(`/api/transactions/${encodeURIComponent(id)}`, { method: "DELETE" }),
     batchUpdateTransactions: (input: BatchUpdateInput) =>
       request<BatchUpdateResponse>("/api/transactions/batch-update", {
         method: "POST",

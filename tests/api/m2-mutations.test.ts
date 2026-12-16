@@ -450,3 +450,85 @@ describe("M2-A 多账户 CRUD", () => {
     expect((await json("/api/transactions", "POST", base)).status).toBe(201);
   });
 });
+
+describe("M2 线上实测修复：单笔流水永久删除", () => {
+  it("DELETE /api/transactions/:id 未登录 401、未绑 DB 503、不存在 404", async () => {
+    const noDb = createApp();
+    const unauthenticated = await app.request("/api/transactions/tx_1", { method: "DELETE" }, env);
+    expect(unauthenticated.status).toBe(401);
+    const noDbRes = await noDb.request("/api/transactions/tx_1", { method: "DELETE" }, env);
+    expect(noDbRes.status).toBe(503);
+    expect((await json("/api/transactions/tx_missing", "DELETE")).status).toBe(404);
+  });
+
+  it("删除成功后记录消失、来源指纹同步释放且可重新入账同一 sourceHash", async () => {
+    await insertTx({ id: "tx_del", sourceHash: "hash_del" });
+    expect(await repo.findBySourceHash("hash_del")).not.toBeNull();
+
+    const res = await json("/api/transactions/tx_del", "DELETE");
+    expect(res.status).toBe(200);
+    expect((await bodyOf(res)).ok).toBe(true);
+
+    // 主表记录消失
+    expect(txRow("tx_del")).toBeUndefined();
+    // 来源指纹索引同步清除
+    const hashRows = db
+      .prepare("SELECT * FROM transaction_source_hashes WHERE transaction_id = ?")
+      .all("tx_del");
+    expect(hashRows.length).toBe(0);
+    expect(await repo.findBySourceHash("hash_del")).toBeNull();
+
+    // 指纹彻底释放：同一 sourceHash 可重新入账
+    await insertTx({ id: "tx_del_again", sourceHash: "hash_del" });
+    const found = await repo.findBySourceHash("hash_del");
+    expect(found?.id).toBe("tx_del_again");
+  });
+});
+
+describe("M2 线上实测修复：跨时区日期范围与排序", () => {
+  it("东八区 12 月起迄只命中 +08:00 月末晚间，排除次年 1 月 1 日凌晨", async () => {
+    // UTC 2026-12-31T10:00:00Z
+    await insertTx({
+      id: "tz_dec",
+      sourceHash: "hash_tz_dec",
+      occurredAt: "2026-12-31T18:00:00+08:00",
+    });
+    // UTC 2026-12-31T17:00:00Z（东八区已是次年 1 月 1 日）
+    await insertTx({
+      id: "tz_jan",
+      sourceHash: "hash_tz_jan",
+      occurredAt: "2027-01-01T01:00:00+08:00",
+    });
+
+    const res = await json(
+      "/api/transactions?from=2026-11-30T16:00:00.000Z&to=2026-12-31T15:59:59.999Z",
+      "GET",
+    );
+    expect(res.status).toBe(200);
+    const items = (await bodyOf(res)).items as Transaction[];
+    expect(items.map((tx) => tx.id)).toEqual(["tz_dec"]);
+  });
+
+  it("混用 +08:00 与 Z 时按真实时间倒序排列", async () => {
+    await insertTx({
+      id: "tz_a",
+      sourceHash: "hash_tz_a",
+      occurredAt: "2026-12-31T18:00:00+08:00", // 10:00Z
+    });
+    await insertTx({
+      id: "tz_b",
+      sourceHash: "hash_tz_b",
+      occurredAt: "2026-12-31T12:00:00.000Z", // 12:00Z
+    });
+    await insertTx({
+      id: "tz_c",
+      sourceHash: "hash_tz_c",
+      occurredAt: "2027-01-01T01:00:00+08:00", // 2026-12-31T17:00Z
+    });
+
+    const res = await json("/api/transactions?limit=50", "GET");
+    expect(res.status).toBe(200);
+    const items = (await bodyOf(res)).items as Transaction[];
+    expect(items.map((tx) => tx.id)).toEqual(["tz_c", "tz_b", "tz_a"]);
+  });
+});

@@ -628,6 +628,11 @@ export function InboxPage({
           showToast("已保存修改");
           onDataChanged();
         }}
+        onDeleted={() => {
+          setEditing(null);
+          showToast("已删除流水");
+          onDataChanged();
+        }}
       />
     </div>
   );

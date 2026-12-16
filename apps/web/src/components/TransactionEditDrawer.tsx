@@ -30,6 +30,8 @@ export interface TransactionEditDrawerProps {
   accounts: ReadonlyArray<Account>;
   onClose: () => void;
   onUpdated: (tx: Transaction) => void;
+  /** 永久删除成功后的回调（可选）：关闭抽屉 + Toast + 触发列表/总览重拉 */
+  onDeleted?: (id: string) => void;
 }
 
 /**
@@ -43,6 +45,7 @@ export function TransactionEditDrawer({
   accounts,
   onClose,
   onUpdated,
+  onDeleted,
 }: TransactionEditDrawerProps) {
   const [amountInput, setAmountInput] = useState("");
   const [merchant, setMerchant] = useState("");
@@ -55,6 +58,7 @@ export function TransactionEditDrawer({
   const [status, setStatus] = useState<TxStatus>("confirmed");
   const [rawOpen, setRawOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -71,6 +75,7 @@ export function TransactionEditDrawer({
     setNote(transaction.note);
     setStatus(transaction.status);
     setRawOpen(false);
+    setDeleting(false);
     setError(null);
   }, [transaction]);
 
@@ -144,6 +149,29 @@ export function TransactionEditDrawer({
     onUpdated,
     onClose,
   ]);
+
+  const handleDelete = useCallback(async () => {
+    if (transaction === null || deleting) {
+      return;
+    }
+    const confirmed = window.confirm(
+      "确定永久删除这笔流水？删除后无法恢复（如仅需隐藏并防止重导，可将状态改为「已归档」）。",
+    );
+    if (!confirmed) {
+      return;
+    }
+    setDeleting(true);
+    setError(null);
+    try {
+      await api.deleteTransaction(transaction.id);
+      onDeleted?.(transaction.id);
+      onClose();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "删除失败，请稍后重试");
+    } finally {
+      setDeleting(false);
+    }
+  }, [api, transaction, deleting, onDeleted, onClose]);
 
   if (transaction === null) {
     return null;
@@ -356,6 +384,19 @@ export function TransactionEditDrawer({
             {error}
           </div>
         )}
+
+        <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
+          <button
+            type="button"
+            disabled={deleting || submitting}
+            onClick={() => {
+              void handleDelete();
+            }}
+            className="w-full rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 py-2.5 text-sm font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 disabled:opacity-50"
+          >
+            {deleting ? "删除中…" : "删除流水"}
+          </button>
+        </div>
 
         <div className="flex gap-2">
           <button

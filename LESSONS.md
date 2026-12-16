@@ -81,3 +81,12 @@
 - **修复**：在 `apps/web/src/components/SettingsPage.tsx:244-250` 构建 `createdParents` 映射表前，先遍历既有 `categories` 预填全部 `parentId === null` 的一级分类 ID。
 - **预防**：任何分阶段幂等补建（父→子）逻辑，父级 ID 索引必须以「既有实体 ∪ 本次新建实体」为完整集合，不可只索引增量新建集合。
 - **影响范围**：`apps/web/src/components/SettingsPage.tsx`、`apps/web/src/lib/settings-helpers.ts`
+
+### [2026-12-16] 外部 Webhook 入账后总览页停留在旧缓存，且混存时区偏移时纯字典序日期查询会漏单
+
+- **状态**：已闭环
+- **现象**：用户通过 iOS 捷径新上传账单后，切换到「待确认」「流水明细」可见新流水，但切回「报表总览」一直停留在旧数据不刷新；且混用 `+08:00` 与 `Z` 时间戳时，月末晚间流水易被字符串区间比较误排除。
+- **根因**：① `InboxPage` / `TransactionsPage` 每次切换分页面都重新挂载并拉取，而 `OverviewPage` 仅消费 `App.tsx` 的 `shared` 状态，且 `App.tsx` 的 `useEffect` 未监听「切回 `overview` 分页」与 PWA 前景恢复事件（`visibilitychange`），导致外部写入永远不触发总览重拉；② `SqlLedgerRepository.buildWhere` 与 `ORDER BY` 直接对 ISO-8601 文本做字典序比较，当 `occurred_at` 含 `+08:00`（OCR/CSV）而查询边界为 UTC `Z` 时，`2026-12-31T18:00:00+08:00` 在字典序上大于 `2026-12-31T15:59:59.999Z`。
+- **修复**：在 `apps/web/src/App.tsx:200-233` 新增「切回 `overview` 自动重拉」与 `document.visibilitychange`（3 秒防抖）自动同步，在 `apps/web/src/components/OverviewPage.tsx` 新增手动「刷新」按钮；在 `apps/api/src/db/sql-repository.ts:179-189,305` 将日期过滤与排序全部改为 `julianday(occurred_at)`，并在 `tests/api/m2-mutations.test.ts:488-534` 补齐跨时区回归测试。
+- **预防**：① 凡存在外部异步写入源（Webhook / 邮件 / 捷径）的 PWA，顶层共享总览状态必须在切回该页与 `visibilitychange === "visible"` 时自动重拉并提供手动刷新；② SQLite / D1 中涉及跨时区 ISO-8601 比较与排序一律使用 `julianday(...)` 而非纯字典序比较。
+- **影响范围**：`apps/web/src/App.tsx`、`apps/web/src/components/OverviewPage.tsx`、`apps/api/src/db/sql-repository.ts`、`tests/api/m2-mutations.test.ts`
