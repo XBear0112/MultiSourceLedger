@@ -1,4 +1,5 @@
 import type {
+  Account,
   Category,
   ClassificationRule,
   ImportBatchRecord,
@@ -143,6 +144,19 @@ function mapCategory(row: Row): Category {
   };
 }
 
+function mapAccount(row: Row): Account {
+  return {
+    id: asString(row.id),
+    name: asString(row.name),
+    kind: asString(row.kind) as Account["kind"],
+    institution: asString(row.institution),
+    last4: asString(row.last4),
+    isArchived: asNumber(row.is_archived, 0) === 1,
+    createdAt: asString(row.created_at),
+    updatedAt: asString(row.updated_at),
+  };
+}
+
 function mapRule(row: Row): ClassificationRule {
   return {
     id: asString(row.id),
@@ -185,6 +199,16 @@ function buildWhere(filter: TransactionFilter): { clause: string; params: unknow
   if (filter.accountId) {
     conditions.push("account_id = ?");
     params.push(filter.accountId);
+  }
+  if (filter.sourceType) {
+    conditions.push("source_type = ?");
+    params.push(filter.sourceType);
+  }
+  if (filter.uncategorizedOnly === true) {
+    conditions.push("category_id IS NULL");
+    if (!filter.status) {
+      conditions.push("status != 'archived'");
+    }
   }
   if (filter.keyword) {
     conditions.push("(merchant LIKE ? OR note LIKE ?)");
@@ -516,6 +540,108 @@ export class SqlLedgerRepository implements LedgerRepository {
       "SELECT * FROM transactions WHERE category_id IS NULL AND status != 'archived' ORDER BY occurred_at ASC, created_at ASC, id ASC",
     );
     return rows.map(mapTransaction);
+  }
+
+  async updateCategory(category: Category): Promise<void> {
+    await this.executor.run(
+      "UPDATE categories SET parent_id = ?, name = ?, tx_type = ?, icon = ?, color = ?, sort_order = ?, updated_at = ? WHERE id = ?",
+      [
+        category.parentId,
+        category.name,
+        category.txType,
+        category.icon,
+        category.color,
+        category.sortOrder,
+        category.updatedAt,
+        category.id,
+      ],
+    );
+  }
+
+  /**
+   * 删除分类：显式解除所有引用（不依赖 PRAGMA foreign_keys 是否启用，行为完全一致）。
+   */
+  async deleteCategory(id: string): Promise<boolean> {
+    const row = await this.executor.first<Row>("SELECT id FROM categories WHERE id = ?", [id]);
+    if (!row) {
+      return false;
+    }
+    await this.executor.run("UPDATE categories SET parent_id = NULL WHERE parent_id = ?", [id]);
+    await this.executor.run("UPDATE transactions SET category_id = NULL WHERE category_id = ?", [
+      id,
+    ]);
+    await this.executor.run(
+      "UPDATE classification_rules SET target_category_id = NULL WHERE target_category_id = ?",
+      [id],
+    );
+    // 防止出现「分类与 txType 双目标皆空」的启用规则
+    await this.executor.run(
+      "UPDATE classification_rules SET enabled = 0 WHERE target_category_id IS NULL AND target_tx_type IS NULL",
+    );
+    await this.executor.run("DELETE FROM categories WHERE id = ?", [id]);
+    return true;
+  }
+
+  async createAccount(account: Account): Promise<void> {
+    await this.executor.run(
+      "INSERT INTO accounts (id, name, kind, institution, last4, is_archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      [
+        account.id,
+        account.name,
+        account.kind,
+        account.institution,
+        account.last4,
+        account.isArchived ? 1 : 0,
+        account.createdAt,
+        account.updatedAt,
+      ],
+    );
+  }
+
+  async listAccounts(options: { includeArchived?: boolean } = {}): Promise<Account[]> {
+    const includeArchived = options.includeArchived ?? true;
+    const clause = includeArchived ? "" : " WHERE is_archived = 0";
+    const rows = await this.executor.all<Row>(
+      `SELECT * FROM accounts${clause} ORDER BY is_archived ASC, created_at ASC, id ASC`,
+    );
+    return rows.map(mapAccount);
+  }
+
+  async getAccountById(id: string): Promise<Account | null> {
+    const row = await this.executor.first<Row>("SELECT * FROM accounts WHERE id = ?", [id]);
+    return row ? mapAccount(row) : null;
+  }
+
+  async updateAccount(account: Account): Promise<void> {
+    await this.executor.run(
+      "UPDATE accounts SET name = ?, kind = ?, institution = ?, last4 = ?, is_archived = ?, updated_at = ? WHERE id = ?",
+      [
+        account.name,
+        account.kind,
+        account.institution,
+        account.last4,
+        account.isArchived ? 1 : 0,
+        account.updatedAt,
+        account.id,
+      ],
+    );
+  }
+
+  async deleteAccount(id: string): Promise<boolean> {
+    const row = await this.executor.first<Row>("SELECT id FROM accounts WHERE id = ?", [id]);
+    if (!row) {
+      return false;
+    }
+    await this.executor.run("UPDATE transactions SET account_id = NULL WHERE account_id = ?", [id]);
+    await this.executor.run("DELETE FROM accounts WHERE id = ?", [id]);
+    return true;
+  }
+
+  async reassignSourceHashes(fromTransactionId: string, toTransactionId: string): Promise<void> {
+    await this.executor.run(
+      "UPDATE transaction_source_hashes SET transaction_id = ? WHERE transaction_id = ?",
+      [toTransactionId, fromTransactionId],
+    );
   }
 
   async revokeAllWebhookTokens(nowIso: string): Promise<number> {

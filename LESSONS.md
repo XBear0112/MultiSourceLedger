@@ -63,3 +63,21 @@
 - **修复**：新增零依赖跨端解析器 `packages/core/src/parsers/xlsx-utils.ts`（ZIP central directory + `DecompressionStream("deflate-raw")` + XML 实体反转义 + 稀疏单元格定位）；`packages/core/src/parsers/csv-utils.ts` 的 `normalizeCsvDateTime` 增加 Excel 1900 序列号分支；`wechat-csv.ts`／`alipay-csv.ts`／`bank-csv.ts` 在非空输入找不到表头时发出 `header_not_found` 警告；`spikes/m0-ingestion/spike3/evaluate.mjs` 以 `readStatementText()` 自动侦测 `.xlsx`。
 - **预防**：① 任何解析器在非空输入下「零草稿且零警告」视为缺陷，必须发出警告；② 新增输入格式先问「用户实际导出的是什么容器」，不要假设只有 CSV；③ 自动化防线：`tests/core/xlsx-parser.test.ts`（100% 记忆体合成 `.xlsx`，禁止读 `private/`）与 `tests/core/parsers.test.ts` 的序列号日期／`header_not_found` 断言。
 - **影响范围**：`packages/core/src/parsers/xlsx-utils.ts`、`csv-utils.ts`、`wechat-csv.ts`、`alipay-csv.ts`、`bank-csv.ts`、`spikes/m0-ingestion/spike3/evaluate.mjs`、`tests/core/xlsx-parser.test.ts`
+
+### [2026-12-16] 跨包 API 客户端用 `unknown` 占位导致回溯字段名错配（`updated` 误写为 `updatedCount`）
+
+- **状态**：已闭环
+- **现象**：M2-D「改类并记住规则」弹窗提交回溯套用后，前端 Toast 永远提示「回溯更新 0 笔」，尽管后端已实际更新历史未分类流水。
+- **根因**：`apps/web/src/lib/api.ts` 将 `CreateRuleResponse.backfill` 声明为 `unknown`，导致调用方 `InboxPage.tsx` 靠猜测强转读取 `backfill.updatedCount`，而后端单一事实来源 `packages/core/src/ingestion/classifier.ts:115-119` 的 `ApplyRulesResult` 字段名是 `updated`（`{ scanned, updated, updatedIds }`），`tsc` 无法在编译期拦截错配。
+- **修复**：在 `apps/web/src/lib/api.ts:234-240` 直接从 `@ledger/core` 导入 `ApplyRulesResult`，将 `CreateRuleResponse.backfill` 定型为 `ApplyRulesResult | null`、`ApplyRulesResponse` 定型为 `{ ok: true } & ApplyRulesResult`；在 `apps/web/src/components/InboxPage.tsx:172` 改为强类型读取 `ruleRes.backfill?.updated ?? 0`。
+- **预防**：前后端共享的响应结构体一律从 `@ledger/core` 复用类型，禁止在 `apps/web/src/lib/api.ts` 使用 `unknown` 占位后在组件层用 `as Record<string, unknown>` 猜测字段名；同步把后端契约变更交由 `npm.cmd run typecheck` 编译期守门。
+- **影响范围**：`apps/web/src/lib/api.ts`、`apps/web/src/components/InboxPage.tsx`、`packages/core/src/ingestion/classifier.ts`
+
+### [2026-12-16] 二级种子补建仅查本次新建父级映射，导致既有父分类下缺失子分类被静默跳过
+
+- **状态**：已闭环
+- **现象**：当数据库中已存在一级分类「餐饮」但缺少其二级子分类「正餐」时，点击「一键初始化常用分类」静默跳过补建并提示「已新增 0 个常用分类」。
+- **根因**：`planSeedCategories` 正确识别出 `parentsToCreate: []` 与 `childrenToCreate: ["正餐"]`，但组件 `handleSeedCategories` 仅将 `plan.parentsToCreate` 写入 `createdParents` 查找表，未预填既有的一级分类 ID，导致子分类查找父级 ID 必然命中 `undefined` 而被跳过。
+- **修复**：在 `apps/web/src/components/SettingsPage.tsx:244-250` 构建 `createdParents` 映射表前，先遍历既有 `categories` 预填全部 `parentId === null` 的一级分类 ID。
+- **预防**：任何分阶段幂等补建（父→子）逻辑，父级 ID 索引必须以「既有实体 ∪ 本次新建实体」为完整集合，不可只索引增量新建集合。
+- **影响范围**：`apps/web/src/components/SettingsPage.tsx`、`apps/web/src/lib/settings-helpers.ts`

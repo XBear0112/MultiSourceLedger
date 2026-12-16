@@ -20,6 +20,14 @@
   //    注意：custom_domain 的 pattern 只能是纯主机名，严禁包含路径或通配符（如 /api/* 会被 Cloudflare API 拒绝）。
   // 注意：*.workers.dev 在部分网络环境下会被阻断，M0 Spike 1 必须使用自订网域。
 
+  // 方案 A：前端靜態產物與 API 同源託管（Workers Static Assets）。
+  // run_worker_first 確保 /api/* 先命中 Worker，其餘路徑交給 SPA 靜態資源與 fallback。
+  "assets": {
+    "directory": "../web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
   // M1 已啟用線上 D1（APAC），Schema 遷移位於 apps/api/migrations/
   "d1_databases": [
     {

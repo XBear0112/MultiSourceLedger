@@ -9,10 +9,13 @@ import {
   parseAmountToCents,
   parseOcrRawText,
   validateRulePattern,
+  type Account,
+  type AccountKind,
   type Category,
   type ClassificationRule,
   type IngestDraft,
   type LedgerRepository,
+  type MergedSourceRecord,
   type RuleMatchMode,
   type SourceType,
   type TextLlmClassifier,
@@ -762,6 +765,24 @@ export function createApp(deps: AppDeps = {}) {
     if (txType !== undefined && !ALLOWED_TX_TYPES.has(txType)) {
       return c.json({ ok: false, error: "Invalid txType filter" }, 400);
     }
+    const sourceType = query.sourceType;
+    if (sourceType !== undefined && !ALLOWED_SOURCE_TYPES.has(sourceType)) {
+      return c.json({ ok: false, error: "Invalid sourceType filter" }, 400);
+    }
+    let uncategorizedOnly: boolean | undefined;
+    if (query.uncategorizedOnly !== undefined) {
+      const raw = query.uncategorizedOnly;
+      if (raw === "true" || raw === "1") {
+        uncategorizedOnly = true;
+      } else if (raw === "false" || raw === "0") {
+        uncategorizedOnly = false;
+      } else {
+        return c.json(
+          { ok: false, error: "uncategorizedOnly must be 'true' | 'false' | '1' | '0'" },
+          400,
+        );
+      }
+    }
 
     let limit = 50;
     if (query.limit !== undefined) {
@@ -789,6 +810,8 @@ export function createApp(deps: AppDeps = {}) {
       categoryId: query.categoryId,
       accountId: query.accountId,
       keyword: query.keyword,
+      sourceType: sourceType as SourceType | undefined,
+      ...(uncategorizedOnly === undefined ? {} : { uncategorizedOnly }),
       limit,
       offset,
     };
@@ -845,6 +868,23 @@ export function createApp(deps: AppDeps = {}) {
       amountCents = parseAmountToCents(rawAmount);
     } catch {
       return c.json({ ok: false, error: "amount must be a positive monetary value (max 2 decimals)" }, 400);
+    }
+
+    if (typeof parsedBody.accountId === "string" && parsedBody.accountId.trim() && repo.getAccountById) {
+      const account = await repo.getAccountById(parsedBody.accountId.trim());
+      if (!account) {
+        return c.json({ ok: false, error: "accountId does not exist" }, 400);
+      }
+    }
+    if (
+      typeof parsedBody.categoryId === "string" &&
+      parsedBody.categoryId.trim() &&
+      repo.getCategoryById
+    ) {
+      const category = await repo.getCategoryById(parsedBody.categoryId.trim());
+      if (!category) {
+        return c.json({ ok: false, error: "categoryId does not exist" }, 400);
+      }
     }
 
     const draft: IngestDraft = {
@@ -1362,6 +1402,758 @@ export function createApp(deps: AppDeps = {}) {
       suggestion: suggestion ?? null,
       llmConfigured: true,
     });
+  });
+
+  // ---------------------------------------------------------------- M2-A：单笔编辑 / 批量更新 / 手动合并 / 账户
+
+  const ALLOWED_ACCOUNT_KINDS: ReadonlySet<string> = new Set<AccountKind>([
+    "cash",
+    "wechat",
+    "alipay",
+    "debit_card",
+    "credit_card",
+    "other",
+  ]);
+
+  const MAX_BATCH_UPDATE_IDS = 200;
+
+  /** 先验 DB（缺则 503），再验 Admin Session Cookie（缺则 401） */
+  const guardMutations = async (
+    c: Context<{ Bindings: Env }>,
+  ): Promise<{ repo: LedgerRepository | null; status: 503 | 401 | 0 }> => {
+    const repo = resolveRepository(c);
+    if (!repo) {
+      return { repo: null, status: 503 };
+    }
+    const session = await resolveSession(c, repo);
+    if (!session) {
+      return { repo: null, status: 401 };
+    }
+    return { repo, status: 0 };
+  };
+
+  const guardFailure = (
+    c: Context<{ Bindings: Env }>,
+    guard: { status: 503 | 401 | 0 },
+  ) =>
+    c.json(
+      {
+        ok: false,
+        error: guard.status === 503 ? "Server database is not configured" : "Unauthorized",
+      },
+      guard.status === 503 ? 503 : 401,
+    );
+
+  const isIsoTimestamp = (value: string): boolean =>
+    value.trim() !== "" && !Number.isNaN(Date.parse(value));
+
+  app.post("/api/transactions/batch-update", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    const body = await readJsonObject(c);
+    if (!body) {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const rawIds = body.ids;
+    if (!Array.isArray(rawIds) || rawIds.length < 1 || rawIds.length > MAX_BATCH_UPDATE_IDS) {
+      return c.json(
+        { ok: false, error: `ids must be an array of 1..${MAX_BATCH_UPDATE_IDS} items` },
+        400,
+      );
+    }
+    const ids: string[] = [];
+    for (const raw of rawIds) {
+      if (typeof raw !== "string" || !raw.trim()) {
+        return c.json({ ok: false, error: "ids must contain non-empty strings" }, 400);
+      }
+      const id = raw.trim();
+      if (!ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+
+    const hasCategoryId = body.categoryId !== undefined;
+    const hasAccountId = body.accountId !== undefined;
+    const hasTxType = body.txType !== undefined;
+    const hasStatus = body.status !== undefined;
+    if (!hasCategoryId && !hasAccountId && !hasTxType && !hasStatus) {
+      return c.json(
+        { ok: false, error: "At least one of categoryId, accountId, txType, status is required" },
+        400,
+      );
+    }
+
+    // 外键与白名单校验必须在任何写入之前完成，杜绝部分写入
+    let categoryId: string | null | undefined;
+    if (hasCategoryId) {
+      if (body.categoryId === null) {
+        categoryId = null;
+      } else {
+        if (typeof body.categoryId !== "string" || !body.categoryId.trim()) {
+          return c.json({ ok: false, error: "categoryId must be a non-empty string or null" }, 400);
+        }
+        categoryId = body.categoryId.trim();
+        if (repo.getCategoryById && !(await repo.getCategoryById(categoryId))) {
+          return c.json({ ok: false, error: "categoryId does not exist" }, 400);
+        }
+      }
+    }
+
+    let accountId: string | null | undefined;
+    if (hasAccountId) {
+      if (body.accountId === null) {
+        accountId = null;
+      } else {
+        if (typeof body.accountId !== "string" || !body.accountId.trim()) {
+          return c.json({ ok: false, error: "accountId must be a non-empty string or null" }, 400);
+        }
+        accountId = body.accountId.trim();
+        if (repo.getAccountById && !(await repo.getAccountById(accountId))) {
+          return c.json({ ok: false, error: "accountId does not exist" }, 400);
+        }
+      }
+    }
+
+    let txType: TxType | undefined;
+    if (hasTxType) {
+      if (typeof body.txType !== "string" || !ALLOWED_TX_TYPES.has(body.txType)) {
+        return c.json({ ok: false, error: "Invalid txType" }, 400);
+      }
+      txType = body.txType as TxType;
+    }
+
+    let status: TxStatus | undefined;
+    if (hasStatus) {
+      if (typeof body.status !== "string" || !ALLOWED_STATUSES.has(body.status)) {
+        return c.json({ ok: false, error: "Invalid status" }, 400);
+      }
+      status = body.status as TxStatus;
+    }
+
+    const notFoundIds: string[] = [];
+    let updatedCount = 0;
+    const timestamp = nowIso();
+
+    for (const id of ids) {
+      const existing = await repo.getTransactionById(id);
+      if (!existing) {
+        notFoundIds.push(id);
+        continue;
+      }
+      const next: Transaction = { ...existing };
+      if (categoryId !== undefined) {
+        next.categoryId = categoryId;
+      }
+      if (accountId !== undefined) {
+        next.accountId = accountId;
+      }
+      if (txType !== undefined) {
+        next.txType = txType;
+      }
+      if (status !== undefined) {
+        next.status = status;
+        if (status === "confirmed") {
+          next.possibleDuplicateIds = [];
+          next.reviewReason = null;
+        }
+      }
+      next.updatedAt = timestamp;
+      await repo.updateTransaction(next);
+      updatedCount += 1;
+    }
+
+    return c.json({ ok: true, updatedCount, notFoundIds });
+  });
+
+  app.get("/api/transactions/:id", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const transaction = await guard.repo.getTransactionById(c.req.param("id"));
+    if (!transaction) {
+      return c.json({ ok: false, error: "Transaction not found" }, 404);
+    }
+    return c.json({ ok: true, transaction });
+  });
+
+  app.patch("/api/transactions/:id", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    const body = await readJsonObject(c);
+    if (!body) {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+    const existing = await repo.getTransactionById(c.req.param("id"));
+    if (!existing) {
+      return c.json({ ok: false, error: "Transaction not found" }, 404);
+    }
+
+    const knownFields = [
+      "categoryId",
+      "accountId",
+      "txType",
+      "direction",
+      "status",
+      "merchant",
+      "note",
+      "occurredAt",
+      "amount",
+      "amountCents",
+      "clearDuplicates",
+    ];
+    if (!knownFields.some((field) => body[field] !== undefined)) {
+      return c.json({ ok: false, error: "No updatable fields provided" }, 400);
+    }
+
+    const next: Transaction = { ...existing };
+
+    if (body.categoryId !== undefined) {
+      if (body.categoryId === null) {
+        next.categoryId = null;
+      } else {
+        if (typeof body.categoryId !== "string" || !body.categoryId.trim()) {
+          return c.json({ ok: false, error: "categoryId must be a non-empty string or null" }, 400);
+        }
+        const categoryId = body.categoryId.trim();
+        if (repo.getCategoryById && !(await repo.getCategoryById(categoryId))) {
+          return c.json({ ok: false, error: "categoryId does not exist" }, 400);
+        }
+        next.categoryId = categoryId;
+      }
+    }
+
+    if (body.accountId !== undefined) {
+      if (body.accountId === null) {
+        next.accountId = null;
+      } else {
+        if (typeof body.accountId !== "string" || !body.accountId.trim()) {
+          return c.json({ ok: false, error: "accountId must be a non-empty string or null" }, 400);
+        }
+        const accountId = body.accountId.trim();
+        if (repo.getAccountById && !(await repo.getAccountById(accountId))) {
+          return c.json({ ok: false, error: "accountId does not exist" }, 400);
+        }
+        next.accountId = accountId;
+      }
+    }
+
+    if (body.txType !== undefined) {
+      if (typeof body.txType !== "string" || !ALLOWED_TX_TYPES.has(body.txType)) {
+        return c.json({ ok: false, error: "Invalid txType" }, 400);
+      }
+      next.txType = body.txType as TxType;
+    }
+
+    if (body.direction !== undefined) {
+      if (typeof body.direction !== "string" || !ALLOWED_DIRECTIONS.has(body.direction)) {
+        return c.json({ ok: false, error: "Invalid direction" }, 400);
+      }
+      next.direction = body.direction as TxDirection;
+    }
+
+    if (body.status !== undefined) {
+      if (typeof body.status !== "string" || !ALLOWED_STATUSES.has(body.status)) {
+        return c.json({ ok: false, error: "Invalid status" }, 400);
+      }
+      next.status = body.status as TxStatus;
+    }
+
+    if (body.merchant !== undefined) {
+      if (typeof body.merchant !== "string") {
+        return c.json({ ok: false, error: "merchant must be a string" }, 400);
+      }
+      const merchant = body.merchant.trim();
+      if (merchant.length > 200) {
+        return c.json({ ok: false, error: "merchant must be 0..200 characters" }, 400);
+      }
+      next.merchant = merchant;
+    }
+
+    if (body.note !== undefined) {
+      if (typeof body.note !== "string" || body.note.length > 1000) {
+        return c.json({ ok: false, error: "note must be a string of 0..1000 characters" }, 400);
+      }
+      next.note = body.note;
+    }
+
+    if (body.occurredAt !== undefined) {
+      if (typeof body.occurredAt !== "string" || !isIsoTimestamp(body.occurredAt)) {
+        return c.json({ ok: false, error: "occurredAt must be a valid ISO-8601 timestamp" }, 400);
+      }
+      next.occurredAt = body.occurredAt.trim();
+    }
+
+    if (body.amount !== undefined && body.amountCents !== undefined) {
+      return c.json(
+        { ok: false, error: "amount and amountCents cannot both be provided" },
+        400,
+      );
+    }
+
+    if (body.amountCents !== undefined) {
+      const amountCents = body.amountCents;
+      if (
+        typeof amountCents !== "number" ||
+        !Number.isSafeInteger(amountCents) ||
+        amountCents <= 0
+      ) {
+        return c.json({ ok: false, error: "amountCents must be a positive safe integer" }, 400);
+      }
+      next.amountCents = amountCents;
+    } else if (body.amount !== undefined) {
+      if (typeof body.amount !== "string" && typeof body.amount !== "number") {
+        return c.json(
+          { ok: false, error: "amount must be a positive monetary value (max 2 decimals)" },
+          400,
+        );
+      }
+      // parseAmountToCents 忽略正负号，负金额必须在入口显式拒绝（金额一律为正整型分）
+      // 清理規則必須與 parseAmountToCents 完全一致，否則 "¥-5.00" 這類前綴符號可繞過攔截
+      const cleanedAmount =
+        typeof body.amount === "number"
+          ? String(body.amount)
+          : body.amount.replace(/[¥￥,\s]/g, "");
+      const isNegativeAmount =
+        typeof body.amount === "number" ? body.amount <= 0 : cleanedAmount.startsWith("-");
+      if (isNegativeAmount) {
+        return c.json(
+          { ok: false, error: "amount must be a positive monetary value (max 2 decimals)" },
+          400,
+        );
+      }
+      let amountCents: number;
+      try {
+        amountCents = parseAmountToCents(body.amount);
+      } catch {
+        return c.json(
+          { ok: false, error: "amount must be a positive monetary value (max 2 decimals)" },
+          400,
+        );
+      }
+      if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+        return c.json(
+          { ok: false, error: "amount must be a positive monetary value (max 2 decimals)" },
+          400,
+        );
+      }
+      next.amountCents = amountCents;
+    }
+
+    if (body.clearDuplicates !== undefined) {
+      if (typeof body.clearDuplicates !== "boolean") {
+        return c.json({ ok: false, error: "clearDuplicates must be a boolean" }, 400);
+      }
+      if (body.clearDuplicates) {
+        next.possibleDuplicateIds = [];
+        next.reviewReason = null;
+      }
+    }
+
+    // 状态流转不变量：显式确认后立即移出待确认收件匣
+    if (body.status !== undefined && next.status === "confirmed") {
+      next.possibleDuplicateIds = [];
+      next.reviewReason = null;
+    }
+
+    next.updatedAt = nowIso();
+    await repo.updateTransaction(next);
+    return c.json({ ok: true, transaction: next });
+  });
+
+  app.post("/api/transactions/:id/merge", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    const targetId = c.req.param("id");
+    const body = await readJsonObject(c);
+    if (!body) {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const mergeFromId = typeof body.mergeFromId === "string" ? body.mergeFromId.trim() : "";
+    if (!mergeFromId || mergeFromId === targetId) {
+      return c.json({ ok: false, error: "mergeFromId must be a non-empty string different from :id" }, 400);
+    }
+
+    let preferMerchant: "target" | "source" | undefined;
+    if (body.preferMerchant !== undefined) {
+      if (body.preferMerchant !== "target" && body.preferMerchant !== "source") {
+        return c.json({ ok: false, error: "preferMerchant must be 'target' or 'source'" }, 400);
+      }
+      preferMerchant = body.preferMerchant;
+    }
+
+    const target = await repo.getTransactionById(targetId);
+    const source = await repo.getTransactionById(mergeFromId);
+    if (!target || !source) {
+      return c.json({ ok: false, error: "Transaction not found" }, 404);
+    }
+    if (target.status === "archived" || source.status === "archived") {
+      return c.json({ ok: false, error: "Archived transactions cannot be merged" }, 409);
+    }
+
+    const sourceRecord: MergedSourceRecord = {
+      sourceHash: source.sourceHash,
+      sourceType: source.sourceType,
+      sourceRef: source.sourceRef ?? undefined,
+      occurredAt: source.occurredAt,
+      merchant: source.merchant,
+      accountHint: source.accountHint ?? undefined,
+      rawPayload: source.rawPayload ?? undefined,
+    };
+
+    const candidates: MergedSourceRecord[] = [
+      ...(target.mergedSources ?? []),
+      ...(source.mergedSources ?? []),
+      sourceRecord,
+    ];
+    const seen = new Set<string>();
+    const mergedSources: MergedSourceRecord[] = [];
+    for (const record of candidates) {
+      if (record.sourceHash === target.sourceHash || seen.has(record.sourceHash)) {
+        continue;
+      }
+      seen.add(record.sourceHash);
+      mergedSources.push(record);
+    }
+
+    const next: Transaction = { ...target, mergedSources };
+
+    const sourceMerchant = source.merchant.trim();
+    const targetMerchantEmpty = target.merchant.trim() === "";
+    if (sourceMerchant !== "" && (preferMerchant === "source" || targetMerchantEmpty)) {
+      if (!targetMerchantEmpty && !next.enrichedFromMerchant) {
+        next.enrichedFromMerchant = target.merchant;
+      }
+      next.merchant = source.merchant;
+    }
+
+    if (!next.note && source.note) {
+      next.note = source.note;
+    }
+    if (!next.accountHint && source.accountHint) {
+      next.accountHint = source.accountHint;
+    }
+    if (!next.categoryHint && source.categoryHint) {
+      next.categoryHint = source.categoryHint;
+    }
+    if (next.categoryId === null && source.categoryId !== null) {
+      next.categoryId = source.categoryId;
+    }
+    if (next.accountId === null && source.accountId !== null) {
+      next.accountId = source.accountId;
+    }
+
+    const remainingDuplicates = (next.possibleDuplicateIds ?? []).filter(
+      (id) => id !== source.id,
+    );
+    next.possibleDuplicateIds = remainingDuplicates;
+    if (remainingDuplicates.length === 0) {
+      next.reviewReason = null;
+      next.status = "confirmed";
+    }
+    next.updatedAt = nowIso();
+
+    const archived: Transaction = {
+      ...source,
+      status: "archived",
+      possibleDuplicateIds: [],
+      reviewReason: `merged_into:${target.id}`,
+      updatedAt: nowIso(),
+    };
+
+    await repo.updateTransaction(next);
+    await repo.updateTransaction(archived);
+    if (repo.reassignSourceHashes) {
+      await repo.reassignSourceHashes(source.id, target.id);
+    }
+
+    return c.json({ ok: true, transaction: next, archivedTransactionId: source.id });
+  });
+
+  app.patch("/api/categories/:id", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    if (!repo.getCategoryById || !repo.updateCategory) {
+      return c.json({ ok: false, error: "Repository does not support category updates" }, 501);
+    }
+    const id = c.req.param("id");
+    const existing = await repo.getCategoryById(id);
+    if (!existing) {
+      return c.json({ ok: false, error: "Category not found" }, 404);
+    }
+    const body = await readJsonObject(c);
+    if (!body) {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const next: Category = { ...existing };
+
+    if (body.name !== undefined) {
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (name.length < 1 || name.length > 64) {
+        return c.json({ ok: false, error: "name must be 1..64 characters" }, 400);
+      }
+      next.name = name;
+    }
+
+    if (body.txType !== undefined) {
+      if (typeof body.txType !== "string" || !ALLOWED_CATEGORY_TX_TYPES.has(body.txType)) {
+        return c.json({ ok: false, error: "txType must be 'expense' or 'income'" }, 400);
+      }
+      next.txType = body.txType as Category["txType"];
+    }
+
+    if (body.parentId !== undefined) {
+      if (body.parentId === null) {
+        next.parentId = null;
+      } else {
+        if (typeof body.parentId !== "string" || !body.parentId.trim()) {
+          return c.json({ ok: false, error: "parentId must be a non-empty string or null" }, 400);
+        }
+        const parentId = body.parentId.trim();
+        if (parentId === id) {
+          return c.json({ ok: false, error: "parentId cannot reference itself" }, 400);
+        }
+        const parent = await repo.getCategoryById(parentId);
+        if (!parent) {
+          return c.json({ ok: false, error: "parentId does not exist" }, 400);
+        }
+        // 循环父级检测：沿祖先链向上走访，若回到自身即拒绝
+        const visited = new Set<string>();
+        let cursor: string | null = parentId;
+        while (cursor) {
+          if (cursor === id) {
+            return c.json({ ok: false, error: "parentId creates a cycle" }, 400);
+          }
+          if (visited.has(cursor)) {
+            break;
+          }
+          visited.add(cursor);
+          const ancestor = await repo.getCategoryById(cursor);
+          cursor = ancestor?.parentId ?? null;
+        }
+        next.parentId = parentId;
+      }
+    }
+
+    if (body.icon !== undefined) {
+      if (typeof body.icon !== "string" || body.icon.length > 32) {
+        return c.json({ ok: false, error: "icon must be a string of at most 32 characters" }, 400);
+      }
+      next.icon = body.icon;
+    }
+
+    if (body.color !== undefined) {
+      if (typeof body.color !== "string" || body.color.length > 32) {
+        return c.json({ ok: false, error: "color must be a string of at most 32 characters" }, 400);
+      }
+      next.color = body.color;
+    }
+
+    if (body.sortOrder !== undefined) {
+      if (typeof body.sortOrder !== "number" || !Number.isInteger(body.sortOrder)) {
+        return c.json({ ok: false, error: "sortOrder must be an integer" }, 400);
+      }
+      next.sortOrder = body.sortOrder;
+    }
+
+    next.updatedAt = nowIso();
+    await repo.updateCategory(next);
+    return c.json({ ok: true, category: next });
+  });
+
+  app.delete("/api/categories/:id", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    if (!repo.deleteCategory) {
+      return c.json({ ok: false, error: "Repository does not support category deletion" }, 501);
+    }
+    const deleted = await repo.deleteCategory(c.req.param("id"));
+    if (!deleted) {
+      return c.json({ ok: false, error: "Category not found" }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  const validateLast4 = (raw: unknown): { ok: true; value: string } | { ok: false } => {
+    if (raw === undefined) {
+      return { ok: true, value: "" };
+    }
+    if (typeof raw !== "string") {
+      return { ok: false };
+    }
+    if (raw !== "" && !/^\d{4}$/.test(raw)) {
+      return { ok: false };
+    }
+    return { ok: true, value: raw };
+  };
+
+  app.get("/api/accounts", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    if (!repo.listAccounts) {
+      return c.json({ ok: false, error: "Repository does not support accounts" }, 501);
+    }
+    const raw = c.req.query("includeArchived");
+    let includeArchived = true;
+    if (raw !== undefined) {
+      if (raw === "true") {
+        includeArchived = true;
+      } else if (raw === "false") {
+        includeArchived = false;
+      } else {
+        return c.json({ ok: false, error: "includeArchived must be 'true' or 'false'" }, 400);
+      }
+    }
+    return c.json({ ok: true, items: await repo.listAccounts({ includeArchived }) });
+  });
+
+  app.post("/api/accounts", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    if (!repo.createAccount) {
+      return c.json({ ok: false, error: "Repository does not support accounts" }, 501);
+    }
+    const body = await readJsonObject(c);
+    if (!body) {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (name.length < 1 || name.length > 64) {
+      return c.json({ ok: false, error: "name must be 1..64 characters" }, 400);
+    }
+    if (typeof body.kind !== "string" || !ALLOWED_ACCOUNT_KINDS.has(body.kind)) {
+      return c.json({ ok: false, error: "Invalid account kind" }, 400);
+    }
+    let institution = "";
+    if (body.institution !== undefined) {
+      if (typeof body.institution !== "string" || body.institution.length > 64) {
+        return c.json(
+          { ok: false, error: "institution must be a string of at most 64 characters" },
+          400,
+        );
+      }
+      institution = body.institution;
+    }
+    const last4 = validateLast4(body.last4);
+    if (!last4.ok) {
+      return c.json({ ok: false, error: "last4 must be an empty string or exactly 4 digits" }, 400);
+    }
+
+    const timestamp = nowIso();
+    const account: Account = {
+      id: `acc_${crypto.randomUUID()}`,
+      name,
+      kind: body.kind as AccountKind,
+      institution,
+      last4: last4.value,
+      isArchived: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    await repo.createAccount(account);
+    return c.json({ ok: true, account }, 201);
+  });
+
+  app.patch("/api/accounts/:id", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    if (!repo.getAccountById || !repo.updateAccount) {
+      return c.json({ ok: false, error: "Repository does not support accounts" }, 501);
+    }
+    const existing = await repo.getAccountById(c.req.param("id"));
+    if (!existing) {
+      return c.json({ ok: false, error: "Account not found" }, 404);
+    }
+    const body = await readJsonObject(c);
+    if (!body) {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const next: Account = { ...existing };
+
+    if (body.name !== undefined) {
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (name.length < 1 || name.length > 64) {
+        return c.json({ ok: false, error: "name must be 1..64 characters" }, 400);
+      }
+      next.name = name;
+    }
+    if (body.kind !== undefined) {
+      if (typeof body.kind !== "string" || !ALLOWED_ACCOUNT_KINDS.has(body.kind)) {
+        return c.json({ ok: false, error: "Invalid account kind" }, 400);
+      }
+      next.kind = body.kind as AccountKind;
+    }
+    if (body.institution !== undefined) {
+      if (typeof body.institution !== "string" || body.institution.length > 64) {
+        return c.json(
+          { ok: false, error: "institution must be a string of at most 64 characters" },
+          400,
+        );
+      }
+      next.institution = body.institution;
+    }
+    if (body.last4 !== undefined) {
+      const last4 = validateLast4(body.last4);
+      if (!last4.ok) {
+        return c.json({ ok: false, error: "last4 must be an empty string or exactly 4 digits" }, 400);
+      }
+      next.last4 = last4.value;
+    }
+    if (body.isArchived !== undefined) {
+      if (typeof body.isArchived !== "boolean") {
+        return c.json({ ok: false, error: "isArchived must be a boolean" }, 400);
+      }
+      next.isArchived = body.isArchived;
+    }
+
+    next.updatedAt = nowIso();
+    await repo.updateAccount(next);
+    return c.json({ ok: true, account: next });
+  });
+
+  app.delete("/api/accounts/:id", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    if (!repo.deleteAccount) {
+      return c.json({ ok: false, error: "Repository does not support accounts" }, 501);
+    }
+    const deleted = await repo.deleteAccount(c.req.param("id"));
+    if (!deleted) {
+      return c.json({ ok: false, error: "Account not found" }, 404);
+    }
+    return c.json({ ok: true });
   });
 
   function resolveLlmClassifier(c: Context<{ Bindings: Env }>): TextLlmClassifier | null {

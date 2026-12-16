@@ -115,6 +115,27 @@ export interface SessionRecord {
   createdAt: string;
 }
 
+/** 账户类型（accounts.kind） */
+export type AccountKind =
+  | "cash"
+  | "wechat"
+  | "alipay"
+  | "debit_card"
+  | "credit_card"
+  | "other";
+
+/** 账户（accounts 表） */
+export interface Account {
+  id: string;
+  name: string;
+  kind: AccountKind;
+  institution: string;
+  last4: string;
+  isArchived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** 分类匹配模式 */
 export type RuleMatchMode = "contains" | "regex" | "exact";
 

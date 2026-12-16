@@ -1,28 +1,297 @@
-import { useState } from "react";
-import { formatCents } from "@ledger/core";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatCents, type Account, type Category, type Transaction } from "@ledger/core";
+import {
+  ApiError,
+  createApiClient,
+  type ApiClient,
+  type CreateTransactionResponse,
+} from "./lib/api";
+import { getCurrentMonthRange } from "./lib/format";
+import {
+  applyTheme,
+  nextThemePreference,
+  readStoredTheme,
+  saveThemePreference,
+  type ThemePreference,
+} from "./lib/theme";
+import { AuthGate } from "./components/AuthGate";
+import { OverviewPage, type NavTab } from "./components/OverviewPage";
+import { QuickAddDrawer } from "./components/QuickAddDrawer";
+import { InboxPage } from "./components/InboxPage";
+import { TransactionsPage } from "./components/TransactionsPage";
+import { SettingsPage } from "./components/SettingsPage";
 
-type TabId = "overview" | "transactions" | "inbox" | "import";
+type AuthStatus = "loading" | "unauthenticated" | "ready";
 
-const TABS: ReadonlyArray<{ id: TabId; label: string; milestone: string }> = [
-  { id: "overview", label: "报表总览", milestone: "M3" },
-  { id: "transactions", label: "流水明细", milestone: "M2" },
-  { id: "inbox", label: "待确认", milestone: "M2" },
-  { id: "import", label: "导入与设置", milestone: "M3" },
+interface SharedData {
+  categories: Category[];
+  accounts: Account[];
+  pendingCount: number;
+  confirmedUncategorizedCount: number;
+  uncategorizedCount: number;
+  monthTotal: number;
+  monthTransactions: Transaction[];
+  recentTransactions: Transaction[];
+}
+
+const EMPTY_SHARED: SharedData = {
+  categories: [],
+  accounts: [],
+  pendingCount: 0,
+  confirmedUncategorizedCount: 0,
+  uncategorizedCount: 0,
+  monthTotal: 0,
+  monthTransactions: [],
+  recentTransactions: [],
+};
+
+const TABS: ReadonlyArray<{ id: NavTab; label: string; hint: string }> = [
+  { id: "overview", label: "报表总览", hint: "本月统计与最近流水" },
+  { id: "transactions", label: "流水明细", hint: "筛选、编辑与批量操作" },
+  { id: "inbox", label: "待确认", hint: "裁决与合并" },
+  { id: "settings", label: "导入与设置", hint: "分类、账户、规则与令牌" },
 ];
 
+const THEME_LABELS: Record<ThemePreference, string> = {
+  system: "主题：跟随系统",
+  light: "主题：浅色",
+  dark: "主题：深色",
+};
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [authStatus, setAuthStatus] = useState<AuthStatus>("loading");
+  const [themePref, setThemePref] = useState<ThemePreference>(() => readStoredTheme());
+  const [activeTab, setActiveTab] = useState<NavTab>("overview");
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [shared, setShared] = useState<SharedData>(EMPTY_SHARED);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+
+  const api: ApiClient = useMemo(
+    () =>
+      createApiClient({
+        onUnauthorized: () => {
+          setAuthStatus("unauthenticated");
+        },
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    applyTheme(themePref);
+  }, [themePref]);
+
+  /** 跟随系统时即时响应系统深浅色切换 */
+  useEffect(() => {
+    if (themePref !== "system") {
+      return;
+    }
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    const handleChange = () => {
+      applyTheme("system");
+    };
+    if (typeof mediaQuery.addEventListener !== "function") {
+      return;
+    }
+    mediaQuery.addEventListener("change", handleChange);
+    return () => {
+      mediaQuery.removeEventListener("change", handleChange);
+    };
+  }, [themePref]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await api.getMe();
+        if (!cancelled) {
+          setAuthStatus("ready");
+        }
+      } catch {
+        if (!cancelled) {
+          setAuthStatus("unauthenticated");
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
+  useEffect(() => {
+    if (authStatus !== "ready") {
+      return;
+    }
+    let cancelled = false;
+    setDataLoading(true);
+    const range = getCurrentMonthRange();
+
+    (async () => {
+      try {
+        const [
+          categories,
+          accounts,
+          pending,
+          confirmedUncategorized,
+          uncategorized,
+          month,
+          recent,
+        ] = await Promise.all([
+          api.listCategories(),
+          // 含已归档账户：历史流水绑定已归档账户时仍能显示账户名（抽屉内部再过滤未归档账户）
+          api.listAccounts({ includeArchived: true }),
+          api.listTransactions({ status: "pending_review", limit: 1 }),
+          // 与 pending 互不相交：已确认且未分类
+          api.listTransactions({ status: "confirmed", uncategorizedOnly: true, limit: 1 }),
+          api.listTransactions({ uncategorizedOnly: true, limit: 1 }),
+          api.listTransactions({ from: range.from, to: range.to, limit: 200 }),
+          api.listTransactions({ limit: 20 }),
+        ]);
+        if (cancelled) {
+          return;
+        }
+        setShared({
+          categories,
+          accounts,
+          pendingCount: pending.total,
+          confirmedUncategorizedCount: confirmedUncategorized.total,
+          uncategorizedCount: uncategorized.total,
+          monthTotal: month.total,
+          monthTransactions: month.items,
+          recentTransactions: recent.items,
+        });
+        setDataError(null);
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        if (error instanceof ApiError) {
+          setDataError(`数据加载失败（HTTP ${error.status}）：${error.message}`);
+        } else {
+          setDataError("数据加载失败：未知错误");
+        }
+      } finally {
+        if (!cancelled) {
+          setDataLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api, authStatus, refreshKey]);
+
+  const onDataChanged = useCallback(() => {
+    setRefreshKey((key) => key + 1);
+  }, []);
+
+  /** 共用通知回调：合并 / 确认 / 建规则回溯 / 批量更新统一即时提示 */
+  const showToast = useCallback((text: string) => {
+    setToast({ id: Date.now(), text });
+  }, []);
+
+  useEffect(() => {
+    if (toast === null) {
+      return;
+    }
+    const timer = window.setTimeout(() => setToast(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const handleQuickAddSaved = useCallback(
+    (result: CreateTransactionResponse, meta: { userPickedCategory: boolean }) => {
+      const tx = result.transaction;
+      let text: string;
+      if (result.action === "skipped_duplicate") {
+        text = "检测到重复流水，已幂等跳过";
+      } else {
+        text = `已记入 ¥${tx ? formatCents(Math.abs(tx.amountCents)) : "0.00"}`;
+        if (tx?.categoryId && !meta.userPickedCategory) {
+          const category = shared.categories.find((item) => item.id === tx.categoryId);
+          if (category) {
+            text += ` · ${category.name}`;
+          }
+        }
+      }
+      setToast({ id: Date.now(), text });
+      onDataChanged();
+    },
+    [shared.categories, onDataChanged],
+  );
+
+  const handleThemeChange = useCallback((pref: ThemePreference) => {
+    saveThemePreference(pref);
+    setThemePref(pref);
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setThemePref((prev) => {
+      const next = nextThemePreference(prev);
+      saveThemePreference(next);
+      return next;
+    });
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      /* 登出失败也必须切回登录页，避免假登入态 */
+    }
+    setAuthStatus("unauthenticated");
+    setShared(EMPTY_SHARED);
+  }, [api]);
+
+  if (authStatus === "loading") {
+    return (
+      <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 p-6">
+        <div className="mx-auto max-w-5xl space-y-4">
+          <div className="h-8 w-40 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[0, 1, 2, 3].map((card) => (
+              <div
+                key={card}
+                className="h-24 rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse"
+              />
+            ))}
+          </div>
+          <div className="h-48 rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (authStatus === "unauthenticated") {
+    return (
+      <AuthGate
+        api={api}
+        onAuthenticated={() => {
+          setAuthStatus("ready");
+          onDataChanged();
+        }}
+        onToggleTheme={toggleTheme}
+        themeLabel={THEME_LABELS[themePref]}
+      />
+    );
+  }
+
+  // 精确联集：待确认 + 已确认未分类（两集合互不相交，无双重计数）
+  const inboxTotal = shared.pendingCount + shared.confirmedUncategorizedCount;
+  const monthRange = getCurrentMonthRange();
 
   return (
-    <div className="min-h-dvh flex flex-col md:flex-row">
+    <div className="min-h-dvh flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950">
       {/* Desktop sidebar */}
       <aside className="hidden md:flex md:w-60 md:flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
         <div className="mb-6">
           <h1 className="text-lg font-semibold tracking-tight">MultiSourceLedger</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            标准入账端口 · 个人记账本
-          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">标准入账端口 · 个人记账本</p>
         </div>
         <nav className="space-y-1 flex-1">
           {TABS.map((tab) => (
@@ -37,62 +306,123 @@ export function App() {
               }`}
             >
               <span>{tab.label}</span>
-              <span className="text-[11px] opacity-70">{tab.milestone}</span>
+              {tab.id === "inbox" && inboxTotal > 0 && (
+                <span
+                  title={`待确认 ${shared.pendingCount} 笔 · 未分类 ${shared.uncategorizedCount} 笔`}
+                  className="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums"
+                >
+                  {inboxTotal}
+                </span>
+              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => setQuickAddOpen(true)}
-          className="mt-4 w-full rounded-lg bg-emerald-600 px-3 py-2.5 text-sm font-medium text-white hover:bg-emerald-700"
-        >
-          ＋ 手工记一笔
-        </button>
+
+        <div className="mt-4 space-y-2">
+          <button
+            type="button"
+            onClick={() => setQuickAddOpen(true)}
+            className="w-full rounded-lg bg-emerald-600 px-3 py-2.5 text-sm font-medium text-white hover:bg-emerald-700"
+          >
+            ＋ 手工记一笔
+          </button>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            {THEME_LABELS[themePref]}
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            退出登录
+          </button>
+        </div>
       </aside>
 
       {/* Main workspace */}
       <main className="flex-1 p-4 pb-24 md:p-8 max-w-5xl w-full mx-auto">
-        <header className="mb-6 flex items-baseline justify-between">
-          <div>
-            <h2 className="text-xl font-semibold">
-              {TABS.find((t) => t.id === activeTab)?.label}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              项目脚手架就绪 · 当前首要任务为 M0 输入端三项 Spike 验证
-            </p>
+        <header className="mb-4 flex items-center justify-between md:hidden">
+          <h1 className="text-base font-semibold">MultiSourceLedger</h1>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs text-slate-600 dark:text-slate-300"
+            >
+              {THEME_LABELS[themePref]}
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs text-slate-600 dark:text-slate-300"
+            >
+              退出
+            </button>
           </div>
-          <span className="rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-2.5 py-0.5 text-xs font-medium">
-            M0 Scaffold
-          </span>
         </header>
 
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <div className="text-xs text-slate-500 dark:text-slate-400">本月支出（示例占位）</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums">
-              ¥{formatCents(0)}
-            </div>
+        {dataError && (
+          <div className="mb-4 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+            {dataError}
           </div>
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <div className="text-xs text-slate-500 dark:text-slate-400">待确认收件匣</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums">0 笔</div>
-          </div>
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-            <div className="text-xs text-slate-500 dark:text-slate-400">已接入来源插件</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums">0 个</div>
-          </div>
-        </section>
+        )}
 
-        <section className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-sm text-slate-600 dark:text-slate-300 space-y-2">
-          <p className="font-medium text-slate-900 dark:text-slate-100">
-            下一步推进指引（详见 docs/PLAN.md）
-          </p>
-          <ul className="list-disc pl-5 space-y-1">
-            <li>M0：绑定自订网域部署 apps/api，实测 iOS 捷径连通性、本机 OCR 解析与跨源 CSV 去重。</li>
-            <li>M1：落地 D1 / SQLite 仓储、微信／支付宝 CSV 插件与商户自动分类规则。</li>
-            <li>M2 / M3：在此骨架上按垂直切片依次点亮手工快记抽屉、待确认收件匣与统计图表。</li>
-          </ul>
-        </section>
+        {activeTab === "overview" && (
+          <OverviewPage
+            monthLabel={monthRange.label}
+            monthTransactions={shared.monthTransactions}
+            recentTransactions={shared.recentTransactions}
+            categories={shared.categories}
+            accounts={shared.accounts}
+            pendingCount={shared.pendingCount}
+            uncategorizedCount={shared.uncategorizedCount}
+            inboxTotal={inboxTotal}
+            monthTotal={shared.monthTotal}
+            loading={dataLoading}
+            onNavigate={setActiveTab}
+            onQuickAdd={() => setQuickAddOpen(true)}
+          />
+        )}
+
+        {activeTab === "transactions" && (
+          <TransactionsPage
+            api={api}
+            categories={shared.categories}
+            accounts={shared.accounts}
+            refreshKey={refreshKey}
+            onDataChanged={onDataChanged}
+            showToast={showToast}
+          />
+        )}
+
+        {activeTab === "inbox" && (
+          <InboxPage
+            api={api}
+            categories={shared.categories}
+            accounts={shared.accounts}
+            pendingCount={shared.pendingCount}
+            uncategorizedCount={shared.uncategorizedCount}
+            refreshKey={refreshKey}
+            onDataChanged={onDataChanged}
+            showToast={showToast}
+            onNavigateTransactions={() => setActiveTab("transactions")}
+          />
+        )}
+
+        {activeTab === "settings" && (
+          <SettingsPage
+            api={api}
+            onDataChanged={onDataChanged}
+            showToast={showToast}
+            themePref={themePref}
+            onThemeChange={handleThemeChange}
+            onLogout={() => void handleLogout()}
+          />
+        )}
       </main>
 
       {/* Mobile FAB */}
@@ -113,41 +443,42 @@ export function App() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`py-3 text-xs font-medium ${
+              className={`relative py-3 text-xs font-medium ${
                 activeTab === tab.id
                   ? "text-emerald-600 dark:text-emerald-400"
                   : "text-slate-500 dark:text-slate-400"
               }`}
             >
               {tab.label}
+              {tab.id === "inbox" && inboxTotal > 0 && (
+                <span className="absolute right-3 top-1.5 min-w-4 rounded-full bg-rose-600 px-1 text-[10px] font-semibold text-white tabular-nums">
+                  {inboxTotal}
+                </span>
+              )}
             </button>
           ))}
         </div>
       </nav>
 
-      {/* Quick-add drawer placeholder */}
-      {quickAddOpen && (
+      {/* 极速手工记账抽屉（M2-C） */}
+      <QuickAddDrawer
+        open={quickAddOpen}
+        api={api}
+        categories={shared.categories}
+        accounts={shared.accounts}
+        onClose={() => setQuickAddOpen(false)}
+        onSaved={handleQuickAddSaved}
+        onNavigateSettings={() => setActiveTab("settings")}
+      />
+
+      {toast && (
         <div
-          className="fixed inset-0 z-50 bg-black/40 flex items-end md:items-center justify-center p-0 md:p-4"
-          onClick={() => setQuickAddOpen(false)}
+          key={toast.id}
+          role="status"
+          className="fixed inset-x-0 top-4 z-[60] mx-auto max-w-sm px-4"
         >
-          <div
-            className="w-full md:max-w-md rounded-t-2xl md:rounded-2xl bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">极速手工记账（M2 实现）</h3>
-              <button
-                type="button"
-                onClick={() => setQuickAddOpen(false)}
-                className="text-sm text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-              >
-                关闭
-              </button>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              M2 将在此接入自定义大按钮数字键盘、常用分类九宫格与账户快捷选择，确保单手 3 步完成记账。
-            </p>
+          <div className="rounded-xl bg-slate-900 px-4 py-2.5 text-center text-sm text-white shadow-lg dark:bg-slate-100 dark:text-slate-900">
+            {toast.text}
           </div>
         </div>
       )}

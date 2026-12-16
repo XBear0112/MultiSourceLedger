@@ -1,8 +1,10 @@
 import type {
+  Account,
   Category,
   ClassificationRule,
   ImportBatchRecord,
   SessionRecord,
+  SourceType,
   Transaction,
   TxDirection,
   TxStatus,
@@ -18,6 +20,13 @@ export interface TransactionFilter {
   categoryId?: string;
   accountId?: string;
   keyword?: string;
+  /** 按来源类型筛选（source_type = ?） */
+  sourceType?: SourceType;
+  /**
+   * 仅筛 category_id IS NULL 的流水；
+   * 若未显式指定 status，同时排除 status != 'archived'。
+   */
+  uncategorizedOnly?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -93,4 +102,17 @@ export interface LedgerRepository {
 
   /** 仅 category_id IS NULL AND status != 'archived' 的流水 */
   listUncategorizedTransactions?(): Promise<Transaction[]>;
+
+  // ---- 分类编辑 / 删除与多账户 CRUD（M2-A，全部可选以兼容既有内存 mock） ----
+  updateCategory?(category: Category): Promise<void>;
+  deleteCategory?(id: string): Promise<boolean>;
+
+  createAccount?(account: Account): Promise<void>;
+  listAccounts?(options?: { includeArchived?: boolean }): Promise<Account[]>;
+  getAccountById?(id: string): Promise<Account | null>;
+  updateAccount?(account: Account): Promise<void>;
+  deleteAccount?(id: string): Promise<boolean>;
+
+  /** 手动合并后把被归档流水的来源指纹改指向主交易，保证重汇时幂等命中主交易 */
+  reassignSourceHashes?(fromTransactionId: string, toTransactionId: string): Promise<void>;
 }

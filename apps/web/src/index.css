@@ -1,7 +1,18 @@
 @import "tailwindcss";
 
+/* Tailwind v4 手动深色模式：仅由 <html class="dark"> 控制，不被系统媒体查询覆盖 */
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   color-scheme: light dark;
+}
+
+html:not(.dark) {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
 }
 
 .tabular-nums {
