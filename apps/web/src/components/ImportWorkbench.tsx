@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   formatCents,
+  type Account,
+  type Category,
+  type ClassificationRule,
   type IngestAction,
   type IngestDraft,
   type IngestPreviewItem,
@@ -25,6 +28,11 @@ import {
   type PreviewChunk,
   type StatementSourceOverride,
 } from "../lib/import-workbench";
+import {
+  planBackupMetadataRestore,
+  remapDraftReferences,
+  type JsonBackupMetadata,
+} from "../lib/json-import";
 import { SOURCE_TYPE_LABELS, TX_TYPE_LABELS } from "../lib/format";
 
 export interface ImportWorkbenchProps {
@@ -104,6 +112,10 @@ export function ImportWorkbench({
 
   const [batches, setBatches] = useState<ImportBatchRecord[]>([]);
   const [categoryNames, setCategoryNames] = useState<Map<string, string>>(() => new Map());
+  const [existingCategories, setExistingCategories] = useState<Category[]>([]);
+  const [existingAccounts, setExistingAccounts] = useState<Account[]>([]);
+  const [existingRules, setExistingRules] = useState<ClassificationRule[]>([]);
+  const [restoreMetadata, setRestoreMetadata] = useState(true);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewTokenRef = useRef(0);
@@ -120,27 +132,29 @@ export function ImportWorkbench({
     void loadBatches();
   }, [loadBatches]);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const list = await api.listCategories();
-        if (cancelled) {
-          return;
-        }
-        const map = new Map<string, string>();
-        for (const category of list) {
-          map.set(category.id, category.name);
-        }
-        setCategoryNames(map);
-      } catch {
-        /* 分类名缺失时仅显示「未分类」 */
+  const loadMetadata = useCallback(async () => {
+    try {
+      const [list, accountList, ruleList] = await Promise.all([
+        api.listCategories(),
+        api.listAccounts({ includeArchived: true }),
+        api.listRules(),
+      ]);
+      const map = new Map<string, string>();
+      for (const category of list) {
+        map.set(category.id, category.name);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
+      setCategoryNames(map);
+      setExistingCategories(list);
+      setExistingAccounts(accountList);
+      setExistingRules(ruleList);
+    } catch {
+      /* 元数据缺失时仅显示「未分类」，不阻断导入主流程 */
+    }
   }, [api]);
+
+  useEffect(() => {
+    void loadMetadata();
+  }, [loadMetadata]);
 
   const entries = useMemo<FileEntry[]>(() => {
     const out: FileEntry[] = [];
@@ -162,6 +176,67 @@ export function ImportWorkbench({
   }, [parsed]);
 
   const allDrafts = useMemo(() => entries.flatMap((entry) => entry.drafts), [entries]);
+
+  // 合并所有 JSON 备份文件的元数据（按 ID 去重）
+  const backupMetadata = useMemo<JsonBackupMetadata | null>(() => {
+    const categories = new Map<string, JsonBackupMetadata["categories"][number]>();
+    const accounts = new Map<string, JsonBackupMetadata["accounts"][number]>();
+    const rules = new Map<string, JsonBackupMetadata["classificationRules"][number]>();
+    for (const file of parsed) {
+      const metadata = file.backupMetadata;
+      if (metadata === undefined || metadata === null) {
+        continue;
+      }
+      for (const category of metadata.categories) {
+        categories.set(category.id, category);
+      }
+      for (const account of metadata.accounts) {
+        accounts.set(account.id, account);
+      }
+      for (const rule of metadata.classificationRules) {
+        rules.set(rule.id, rule);
+      }
+    }
+    if (categories.size === 0 && accounts.size === 0 && rules.size === 0) {
+      return null;
+    }
+    return {
+      categories: [...categories.values()],
+      accounts: [...accounts.values()],
+      classificationRules: [...rules.values()],
+    };
+  }, [parsed]);
+
+  const restorePlan = useMemo(
+    () =>
+      backupMetadata === null
+        ? null
+        : planBackupMetadataRestore(backupMetadata, {
+            categories: existingCategories,
+            accounts: existingAccounts,
+            rules: existingRules,
+          }),
+    [backupMetadata, existingCategories, existingAccounts, existingRules],
+  );
+
+  const pendingMetadataTotal = restorePlan?.toCreateCount ?? 0;
+
+  // 预检前清理悬空外键：备份旧 ID 先映射，未恢复的引用一律移除
+  const remappedDrafts = useMemo(
+    () =>
+      remapDraftReferences(
+        allDrafts,
+        {
+          categoryIdMap: restorePlan?.initialCategoryIdMap ?? new Map<string, string>(),
+          accountIdMap: restorePlan?.initialAccountIdMap ?? new Map<string, string>(),
+        },
+        {
+          categoryIds: new Set(existingCategories.map((category) => category.id)),
+          accountIds: new Set(existingAccounts.map((account) => account.id)),
+        },
+      ),
+    [allDrafts, restorePlan, existingCategories, existingAccounts],
+  );
 
   const handleFiles = useCallback(
     async (files: File[]) => {
@@ -201,7 +276,7 @@ export function ImportWorkbench({
 
   // ------------------------------------------------------------ Step 2 服务端只读预检
   useEffect(() => {
-    if (allDrafts.length === 0) {
+    if (remappedDrafts.length === 0) {
       setPreviewItems([]);
       setPreviewStats(null);
       setSelected(new Set());
@@ -215,7 +290,7 @@ export function ImportWorkbench({
 
     (async () => {
       try {
-        const chunks = chunkDrafts(allDrafts, MAX_IMPORT_CHUNK_SIZE);
+        const chunks = chunkDrafts(remappedDrafts, MAX_IMPORT_CHUNK_SIZE);
         const collected: PreviewChunk[] = [];
         const statsList: ReconcileStats[] = [];
         let offset = 0;
@@ -230,7 +305,7 @@ export function ImportWorkbench({
         }
         const chunked = reindexPreviewChunks(collected);
         // 多片预览必须跨片重算，否则跨片重复会被误标为「新增」
-        const reconciled = await reconcileCrossChunkPreview(allDrafts, chunked);
+        const reconciled = await reconcileCrossChunkPreview(remappedDrafts, chunked);
         if (previewTokenRef.current !== token) {
           return;
         }
@@ -254,7 +329,7 @@ export function ImportWorkbench({
     return () => {
       previewTokenRef.current += 1;
     };
-  }, [api, allDrafts, previewNonce]);
+  }, [api, remappedDrafts, previewNonce]);
 
   const filteredItems = useMemo(
     () =>
@@ -297,21 +372,17 @@ export function ImportWorkbench({
 
   // ------------------------------------------------------------ Step 3 分片确认导入
   const handleImport = useCallback(async () => {
-    if (selected.size === 0 || importing) {
+    const needMetadata =
+      restoreMetadata && restorePlan !== null && restorePlan.toCreateCount > 0;
+    if ((selected.size === 0 && !needMetadata) || importing) {
       return;
     }
-    const plan: Array<{ entry: FileEntry; drafts: IngestDraft[] }> = [];
     let totalChunks = 0;
     for (const entry of entries) {
-      const drafts = entry.drafts.filter((_, index) => selected.has(entry.offset + index));
-      if (drafts.length === 0) {
-        continue;
+      const count = entry.drafts.filter((_, index) => selected.has(entry.offset + index)).length;
+      if (count > 0) {
+        totalChunks += Math.ceil(count / MAX_IMPORT_CHUNK_SIZE);
       }
-      plan.push({ entry, drafts });
-      totalChunks += chunkDrafts(drafts, MAX_IMPORT_CHUNK_SIZE).length;
-    }
-    if (totalChunks === 0) {
-      return;
     }
 
     setImporting(true);
@@ -319,9 +390,110 @@ export function ImportWorkbench({
     setImportProgress({ current: 0, total: totalChunks });
     const statsList: ReconcileStats[] = [];
     let done = 0;
+    let createdCategories = 0;
+    let createdAccounts = 0;
+    let createdRules = 0;
 
     try {
-      for (const { entry, drafts } of plan) {
+      const categoryIdMap = new Map<string, string>(restorePlan?.initialCategoryIdMap ?? []);
+      const accountIdMap = new Map<string, string>(restorePlan?.initialAccountIdMap ?? []);
+      const validCategoryIds = new Set(existingCategories.map((category) => category.id));
+      const validAccountIds = new Set(existingAccounts.map((account) => account.id));
+
+      if (needMetadata && restorePlan !== null) {
+        // ① 一级分类
+        for (const parent of restorePlan.parentsToCreate) {
+          const res = await api.createCategory({
+            name: parent.name,
+            txType: parent.txType,
+            parentId: null,
+            icon: parent.icon,
+            color: parent.color,
+            sortOrder: parent.sortOrder,
+          });
+          categoryIdMap.set(parent.backupId, res.category.id);
+          validCategoryIds.add(res.category.id);
+          createdCategories += 1;
+        }
+        // ② 二级分类（父级索引 = 既有 ∪ 本次新建）
+        for (const child of restorePlan.childrenToCreate) {
+          const parentId =
+            child.parentRef === null
+              ? null
+              : child.parentRef.kind === "existing"
+                ? child.parentRef.id
+                : (categoryIdMap.get(child.parentRef.backupId) ?? null);
+          if (child.parentRef !== null && parentId === null) {
+            continue;
+          }
+          const res = await api.createCategory({
+            name: child.name,
+            txType: child.txType,
+            parentId,
+            icon: child.icon,
+            color: child.color,
+            sortOrder: child.sortOrder,
+          });
+          categoryIdMap.set(child.backupId, res.category.id);
+          validCategoryIds.add(res.category.id);
+          createdCategories += 1;
+        }
+        // ③ 账户
+        for (const account of restorePlan.accountsToCreate) {
+          const res = await api.createAccount({
+            name: account.name,
+            kind: account.kind,
+            institution: account.institution,
+            last4: account.last4,
+          });
+          accountIdMap.set(account.id, res.account.id);
+          validAccountIds.add(res.account.id);
+          createdAccounts += 1;
+          if (account.isArchived) {
+            await api.updateAccount(res.account.id, { isArchived: true });
+          }
+        }
+        // ④ 分类规则（不回溯套用，避免与本次导入重复改类）
+        for (const rule of restorePlan.rulesToCreate) {
+          const targetCategoryId =
+            rule.backupTargetCategoryId === null
+              ? null
+              : (categoryIdMap.get(rule.backupTargetCategoryId) ??
+                (validCategoryIds.has(rule.backupTargetCategoryId)
+                  ? rule.backupTargetCategoryId
+                  : null));
+          if (targetCategoryId === null && rule.targetTxType === null) {
+            continue;
+          }
+          await api.createRule({
+            name: rule.name,
+            matchMode: rule.matchMode,
+            merchantPattern: rule.merchantPattern,
+            targetCategoryId,
+            targetTxType: rule.targetTxType,
+            priority: rule.priority,
+            enabled: rule.enabled,
+            applyRetroactively: false,
+          });
+          createdRules += 1;
+        }
+        // 元数据刷新必须等全部分片落库完成后再执行：中途刷新会改变
+        // remappedDrafts，进而在落库进行中并发重跑 Step 2 预检并覆写 selected
+      }
+
+      // 必须以保留原始备份 ID 的 allDrafts 为输入：remappedDrafts 已在预检阶段
+      // 把「当前库内不存在」的引用剥离为 undefined，再映射就永远匹配不到新建实体，
+      // 会让备份还原后的流水全部丢失分类与账户（LESSONS.md 回归防线）。
+      const finalDrafts = remapDraftReferences(
+        allDrafts,
+        { categoryIdMap, accountIdMap },
+        { categoryIds: validCategoryIds, accountIds: validAccountIds },
+      );
+
+      for (const entry of entries) {
+        const drafts = finalDrafts
+          .slice(entry.offset, entry.offset + entry.drafts.length)
+          .filter((_, index) => selected.has(entry.offset + index));
         for (const chunk of chunkDrafts(drafts, MAX_IMPORT_CHUNK_SIZE)) {
           done += 1;
           setImportProgress({ current: done, total: totalChunks });
@@ -336,24 +508,44 @@ export function ImportWorkbench({
       const merged = mergeReconcileStats(statsList);
       setImportResult(merged);
       onDataChanged();
-      showToast(
+      const baseToast =
         "导入完成：新增 " +
-          merged.inserted +
-          " 笔，合并 " +
-          merged.merged +
-          " 笔，跳过 " +
-          merged.skippedDuplicate +
-          " 笔",
+        merged.inserted +
+        " 笔，合并 " +
+        merged.merged +
+        " 笔，跳过 " +
+        merged.skippedDuplicate +
+        " 笔";
+      const createdTotal = createdCategories + createdAccounts + createdRules;
+      showToast(
+        createdTotal > 0
+          ? baseToast +
+              "；补建分类 " +
+              createdCategories +
+              " / 账户 " +
+              createdAccounts +
+              " / 规则 " +
+              createdRules
+          : baseToast,
       );
       await loadBatches();
+      await loadMetadata();
     } catch (error) {
       const reason = error instanceof Error ? error.message : "导入失败";
+      const createdTotal = createdCategories + createdAccounts + createdRules;
       if (statsList.length > 0) {
         // 前序分片已落库：必须同步 UI 状态并如实报告部分成功，否则用户会误以为全部失败
-        const merged = mergeReconcileStats(statsList);
-        setImportResult(merged);
+        setImportResult(mergeReconcileStats(statsList));
+      }
+      if (statsList.length > 0 || createdTotal > 0) {
+        // 元数据已补建或分片已落库：外部视图与本地元数据一律刷新，避免 UI 停留在旧状态
         onDataChanged();
-        await loadBatches();
+        if (statsList.length > 0) {
+          await loadBatches();
+        }
+        await loadMetadata();
+      }
+      if (statsList.length > 0) {
         setImportError(
           "前 " +
             statsList.length +
@@ -371,7 +563,21 @@ export function ImportWorkbench({
     } finally {
       setImporting(false);
     }
-  }, [api, entries, selected, importing, onDataChanged, showToast, loadBatches]);
+  }, [
+    api,
+    entries,
+    selected,
+    importing,
+    onDataChanged,
+    showToast,
+    loadBatches,
+    loadMetadata,
+    restoreMetadata,
+    restorePlan,
+    allDrafts,
+    existingCategories,
+    existingAccounts,
+  ]);
 
   const resetAll = () => {
     setParsed([]);
@@ -437,12 +643,12 @@ export function ImportWorkbench({
             拖拽账单文件到此处，或点击下方按钮选择
           </p>
           <p className="mt-1 text-xs text-slate-400">
-            支持微信 .xlsx / .csv、支付宝 .csv、银行 .csv（UTF-8 与 GB18030 自动识别）
+            支持微信 .xlsx / .csv、支付宝 .csv、银行 .csv（UTF-8 与 GB18030 自动识别），以及 JSON 备份 / 账单
           </p>
           <input
             ref={fileInputRef}
             type="file"
-            accept=".xlsx,.csv,.txt"
+            accept=".xlsx,.csv,.txt,.json"
             multiple
             className="hidden"
             onChange={(event) => {
@@ -527,6 +733,29 @@ export function ImportWorkbench({
               </div>
             );
           })}
+        </section>
+      )}
+
+      {/* JSON 备份元数据恢复 */}
+      {restorePlan !== null && (
+        <section className="rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50 dark:bg-sky-950/40 p-4 space-y-2">
+          <h3 className="text-sm font-semibold text-sky-700 dark:text-sky-300">
+            JSON 备份元数据恢复
+          </h3>
+          <p className="text-xs text-sky-700 dark:text-sky-300 tabular-nums">
+            待补建 {restorePlan.toCreateCount} 项 · 分类{" "}
+            {restorePlan.parentsToCreate.length + restorePlan.childrenToCreate.length} · 账户{" "}
+            {restorePlan.accountsToCreate.length} · 自动分类规则 {restorePlan.rulesToCreate.length} ·
+            已跳过 {restorePlan.skippedCount} 项
+          </p>
+          <label className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
+            <input
+              type="checkbox"
+              checked={restoreMetadata}
+              onChange={(event) => setRestoreMetadata(event.target.checked)}
+            />
+            导入前自动幂等补建缺失的分类、账户与规则，并自动重映射流水引用
+          </label>
         </section>
       )}
 
@@ -707,12 +936,15 @@ export function ImportWorkbench({
       )}
 
       {/* Step 3 分片确认导入 */}
-      {previewItems.length > 0 && (
+      {(previewItems.length > 0 || (restoreMetadata && pendingMetadataTotal > 0)) && (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
           <h3 className="text-sm font-semibold">③ 确认导入</h3>
           <button
             type="button"
-            disabled={selected.size === 0 || importing}
+            disabled={
+              (selected.size === 0 && !(restoreMetadata && pendingMetadataTotal > 0)) ||
+              importing
+            }
             onClick={() => void handleImport()}
             className={BUTTON_PRIMARY}
           >

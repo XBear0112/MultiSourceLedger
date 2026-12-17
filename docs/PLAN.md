@@ -36,7 +36,7 @@
 - [x] 分类占比圆环图（支持点击任意分类下钻明细）、收支趋势图、高频商户与大额消费排行。
 - [x] 桌面／手机通用 CSV 拖拽导入预览工作台（前端浏览器完成解析与预览，高亮新增／去重／补强／待确认数量，再分批写入 D1）。
 - [x] 全量 JSON / CSV 一键导出备份。
-  - 实测备注（2026-12-17）：已完成 M3-A～M3-D 四个垂直切片、零依赖响应式纯 SVG 图表、浏览器端 XLSX/UTF-8/GB18030 本地解析与分片导入工作台、全量/区间 JSON & CSV 导出及双轴独立 `code-review` 全量整改闭环（`0001_init.sql` 零迁移、零新增依赖、`npm.cmd run check` 22 档 / 335 项测试 + `vite build` 全绿）；待用户确认后执行线上 `npm.cmd run deploy` 与浏览器/真机验收。
+  - 实测备注（2026-12-17）：已完成 M3-A～M3-D 四个垂直切片、零依赖响应式纯 SVG 图表、浏览器端 XLSX/CSV（UTF-8 & GB18030）/JSON（`ExportJsonBundle v1` 幂等备份还原 + 通用交易数组）本地解析与分片导入工作台、全量/区间 JSON & CSV 导出及双轴独立 `code-review` 全量整改闭环（`0001_init.sql` 零迁移、零新增依赖、`npm.cmd run check` 23 档 / 348 项测试 + `vite build` 全绿）并完成线上同源部署（交接详见 `docs/HANDOFF_M4.md`）。
 
 ### M4：邮件账单自动转发与 iOS 体验精修
 - [ ] 接入 Cloudflare Email Routing，自动接收并解析银行月结账单邮件入库。

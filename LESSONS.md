@@ -108,3 +108,12 @@
 - **修复**：① 在 apps/web/src/lib/analytics-helpers.ts 抽出纯函数 resolveActiveTrendIndex(points, selectedBucket)（未命中回退「最后一个有交易的桶」），TrendChart 改为调用它；② apps/web/src/components/TransactionsPage.tsx 的 filter 改由 drillDownFilter 惰性初始化，并以 appliedTokenRef 记录已套用 token，effect 仅在 token 真正变化时覆写；③ apps/web/src/App.tsx 新增 navigateTab，侧栏／底栏／「查看全部流水」主动切到 transactions 时 setDrillDown(null)，仅圆环图下钻直接 setActiveTab。
 - **预防**：① 任何跨数据集存活的 key 型选中态必须显式区分「未命中」与「索引 0」，禁止用 Math.max(0, findIndex) 兜底；② 一次性／外部注入的筛选条件必须消费即失效——父层在用户主动导航时清除，组件以惰性初始化 + token 去重避免挂载双请求；③ 自动化防线：tests/web/analytics-helpers.test.ts 新增 resolveActiveTrendIndex 4 项回归（未选中／命中／切区间残留／全空桶），npm.cmd run check 全绿（299 tests）。
 - **影响范围**：apps/web/src/lib/analytics-helpers.ts、apps/web/src/components/charts/TrendChart.tsx、apps/web/src/components/TransactionsPage.tsx、apps/web/src/App.tsx、tests/web/analytics-helpers.test.ts
+
+### [2026-12-17] 不可把「预检剥离后的衍生数组」误当落库原始输入
+
+- **状态**：已闭环
+- **现象**：在全新空库导入 `ExportJsonBundle v1` 并勾选「恢复元数据」后，补建的分类与账户都建出来了，但所有流水落库后仍是「未分类 / 未绑定账户」。
+- **根因**：预检前为了避免 `FOREIGN KEY constraint failed`，`remappedDrafts` 已把「当前库内不存在」的备份 `categoryId`/`accountId` 剥离为 `undefined`；`handleImport` 补建完新实体后却把 **`remappedDrafts`** 而非原始 **`allDrafts`** 传给 `remapDraftReferences`，新建 ID 的映射表在已剥离引用的数组上必然匹配不到任何草稿 —— 「为预览做的有损清洗」被当成了「落库的真实输入」，信息在第一次 remap 时就已不可逆丢失。
+- **修复**：`apps/web/src/components/ImportWorkbench.tsx` 的 `finalDrafts` 改为 `remapDraftReferences(allDrafts, { categoryIdMap, accountIdMap }, { categoryIds: validCategoryIds, accountIds: validAccountIds })`，并把 `handleImport` 依赖数组中的 `remappedDrafts` 同步改为 `allDrafts`；同时移除分片落库前的中途 `await loadMetadata()`（会并发重跑 Step 2 预检并覆写 `selected`），改在落库完成后统一刷新，异常分支只要「已落库或已补建」一律刷新 `onDataChanged()` / `loadMetadata()`。
+- **预防**：① 有损清洗（剥离悬空引用）产出的衍生数组只能用于预览，绝不可作为写入路径的输入；写入路径必须始终从原始草稿重新派生。② 任何在异步流程中途刷新「会触发下游派生重算」的状态，都必须推迟到流程结束后，否则会与进行中的写入并发竞态。③ 自动化防线：`tests/web/json-import.test.ts` 新增「两次 remap：预检剥离数组 vs 原始草稿对最终映射表」对比回归测试。
+- **影响范围**：apps/web/src/components/ImportWorkbench.tsx、apps/web/src/lib/json-import.ts、tests/web/json-import.test.ts、备份还原、引用重映射

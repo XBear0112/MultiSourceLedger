@@ -4,6 +4,7 @@
  * 严格复用 @ledger/core 既有的解析器插件与 .xlsx 解析器，
  * 前端绝不重复手写微信／支付宝／银行解析逻辑。
  */
+import { parseJsonStatement, type JsonBackupMetadata } from "./json-import";
 import {
   alipayCsvParser,
   bankCsvParser,
@@ -21,8 +22,8 @@ import {
   type SourceType,
 } from "@ledger/core";
 
-export type StatementContainer = "xlsx" | "csv";
-export type StatementEncoding = "xlsx" | "utf-8" | "gb18030";
+export type StatementContainer = "xlsx" | "csv" | "json";
+export type StatementEncoding = "xlsx" | "utf-8" | "gb18030" | "json";
 
 export interface DecodedStatement {
   text: string;
@@ -30,7 +31,7 @@ export interface DecodedStatement {
   encoding: StatementEncoding;
 }
 
-export type StatementSourceOverride = "auto" | "wechat_csv" | "alipay_csv" | "bank_csv";
+export type StatementSourceOverride = "auto" | "wechat_csv" | "alipay_csv" | "bank_csv" | "json";
 
 export interface ParsedStatement {
   filename: string;
@@ -42,6 +43,10 @@ export interface ParsedStatement {
   warnings: ParseWarning[];
   /** 解析失败或格式无法识别时的中文错误；成功时为 null */
   error: string | null;
+  /** JSON 路由命中时记录子类型 */
+  jsonKind?: "backup_v1" | "drafts_array";
+  /** ExportJsonBundle v1 携带的分类 / 账户 / 规则元数据 */
+  backupMetadata?: JsonBackupMetadata | null;
 }
 
 /** 单批写入 / 预检的最大笔数（D1 单次请求体与耗时上限） */
@@ -54,12 +59,14 @@ export const SOURCE_OVERRIDE_LABELS: Readonly<Record<StatementSourceOverride, st
   wechat_csv: "微信账单",
   alipay_csv: "支付宝账单",
   bank_csv: "银行账单",
+  json: "JSON 备份 / 账单",
 };
 
 export const ENCODING_LABELS: Readonly<Record<StatementEncoding, string>> = {
   xlsx: "XLSX",
   "utf-8": "UTF-8",
   gb18030: "GB18030",
+  json: "JSON",
 };
 
 /**
@@ -72,7 +79,9 @@ const ORDERED_PARSERS: ReadonlyArray<ParserPlugin> = [
   bankCsvParser,
 ];
 
-const PARSER_BY_OVERRIDE: Readonly<Record<Exclude<StatementSourceOverride, "auto">, ParserPlugin>> = {
+const PARSER_BY_OVERRIDE: Readonly<
+  Record<Exclude<StatementSourceOverride, "auto" | "json">, ParserPlugin>
+> = {
   wechat_csv: wechatCsvParser,
   alipay_csv: alipayCsvParser,
   bank_csv: bankCsvParser,
@@ -123,7 +132,33 @@ export async function parseStatementBytes(
   filename: string,
   override: StatementSourceOverride = "auto",
 ): Promise<ParsedStatement> {
-  const container: StatementContainer = isXlsxBuffer(bytes) ? "xlsx" : "csv";
+  const isXlsx = isXlsxBuffer(bytes);
+  const container: StatementContainer = isXlsx ? "xlsx" : "csv";
+
+  // JSON 路由：手动指定 json，或自动模式下「.json 扩展名 / 首字符为 { 或 [」
+  if (!isXlsx) {
+    const utf8 = stripBom(new TextDecoder("utf-8").decode(bytes));
+    const firstChar = utf8.trimStart().charAt(0);
+    const looksJson =
+      override === "json" ||
+      (override === "auto" &&
+        (filename.toLowerCase().endsWith(".json") || firstChar === "{" || firstChar === "["));
+    if (looksJson) {
+      const json = parseJsonStatement(utf8, filename);
+      return {
+        filename,
+        detectedSourceType:
+          json.drafts.length > 0 ? (json.drafts[0]?.sourceType ?? "manual_web") : null,
+        container: "json",
+        encoding: "json",
+        drafts: json.drafts,
+        warnings: json.warnings,
+        error: json.error,
+        jsonKind: json.kind,
+        backupMetadata: json.backupMetadata,
+      };
+    }
+  }
 
   let decoded: DecodedStatement;
   try {
@@ -162,7 +197,8 @@ export async function parseStatementBytes(
         break;
       }
     }
-  } else {
+  } else if (override !== "json") {
+    // JSON 已在函数入口优先路由，此处仅剩三种 CSV 解析器
     parser = PARSER_BY_OVERRIDE[override];
   }
 
