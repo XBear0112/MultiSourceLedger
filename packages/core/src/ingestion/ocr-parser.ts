@@ -48,7 +48,12 @@ const NOISE_LINES = new Set<string>([
   "账单管理", "账单分类", "账单分频", "充值缴费", "请选择", "添加", "记录点什么",
   "支付奖励", "乘车时间", "交易渠道", "银行交易类型", "国家或地区", "所属账本",
   "分类", "标签", "回", "联系商户", "联系客服",
+  // 外卖 / 电商订单页结构文案（非商户，精确整行匹配）
+  "价格明细", "订单信息", "收货信息", "闪购专送", "安心权益", "发票", "忘记备注",
 ]);
+
+/** 支付渠道值行：extractAccountHint 允许它们穿透噪声过滤。 */
+const PAYMENT_CHANNEL_VALUES = new Set<string>(["支付宝", "微信支付"]);
 
 const NOISE_PATTERNS: RegExp[] = [
   /^\d{1,2}:\d{2}(?::\d{2})?$/,
@@ -60,6 +65,11 @@ const NOISE_PATTERNS: RegExp[] = [
   /^[·•\-—_=~…\s]+$/,
   // 符号 / 感叹号开头的信号电量短行（如 ：！！！今89 / ：！！今89）
   /^[：:!！?？。，,、·\s]+\S{0,3}\d{1,3}$/,
+  /^共\s*\d+\s*件$/,
+  // 顶部导航返回状态（如 ←商家正在备餐）
+  /^[←→]/,
+  // 末尾带波浪折叠符的短区块标题
+  /^(?:价格明细|订单信息|常见问题|收货信息)[～~]?$/,
 ];
 
 /**
@@ -72,7 +82,8 @@ const TRADITIONAL_TO_SIMPLIFIED_PAIRS =
   "費费 優优 滿满 減减 紅红 補补 貼贴 積积 實实 際际 廣广 發发 興兴 業业 農农 " +
   "郵邮 儲储 國国 聯联 網网 給给 對对 類类 頻频 點点 擊击 問问 題题 無无 暫暂 " +
   "關关 閉闭 確确 設设 載载 幣币 記记 錄录 總总 數数 體体 個个 區区 嗎吗 購购 " +
-  "買买 賣卖";
+  "買买 賣卖 訂订 繫系 來来 證证 為为 務务 條条 項项 電电 憑凭 飲饮 " +
+  "帳账 頁页 碼码 銷销 預预 結结 線线 麵面 飯饭 館馆 營营 資资 訊讯 質质";
 
 const TRADITIONAL_TO_SIMPLIFIED: Record<string, string> = (() => {
   const map: Record<string, string> = {};
@@ -122,7 +133,36 @@ const AMOUNT_LABEL_KEYWORDS = [
 const AMOUNT_BLOCK_KEYWORDS = [
   "原价", "优惠", "立减", "满减", "红包", "抵扣", "补贴", "随机立减", "余额",
   "可用额度", "剩余额度", "积分", "手续费", "已优惠", "节省",
+  // 赔付 / 免单类文案不得被当成实付金额
+  "赔", "赔付", "赔偿", "免单",
 ];
+
+/** 强实付标签（同一子句内二次切分锚点）。 */
+const STRONG_AMOUNT_LABELS = ["实付金额", "实际支付", "实付"];
+
+/**
+ * 无标点连写二次切分：如「总优惠¥13.98实付￥23」。
+ * 当同一子句同时含干扰词与强实付标签时，在强实付标签前切开，
+ * 让「总优惠¥13.98」保持 blocked、「实付￥23」获得最高优先级。
+ */
+function splitStrongLabelSegments(clause: string): string[] {
+  if (!hasKeyword(clause, AMOUNT_BLOCK_KEYWORDS)) {
+    return [clause];
+  }
+  let cut = -1;
+  for (const label of STRONG_AMOUNT_LABELS) {
+    const index = clause.indexOf(label);
+    if (index > 0 && (cut < 0 || index < cut)) {
+      cut = index;
+    }
+  }
+  if (cut <= 0) {
+    return [clause];
+  }
+  return [normalizeLine(clause.slice(0, cut)), normalizeLine(clause.slice(cut))].filter(
+    (part) => part.length > 0,
+  );
+}
 
 /** 长标签必须排在短标签前，避免「收款方」抢先命中「收款方全称」。 */
 const MERCHANT_LABELS = [
@@ -132,7 +172,12 @@ const MERCHANT_LABELS = [
 const MERCHANT_FALLBACK_LABELS = ["商品说明"];
 
 const ACCOUNT_LABELS = ["支付方式", "付款方式", "交易卡号", "银行卡"];
-const SOURCE_REF_LABELS = ["交易单号", "订单号", "商户单号", "流水号"];
+/** 银行卡尾号形态（繁简归一后匹配，按原偏移切回原文）。 */
+const BANK_CARD_TAIL_RE =
+  /[\u4e00-\u9fff]{2,10}银行(?:信用卡|储蓄卡|借记卡)\s*[（(]\s*\d{4}\s*[)）]/;
+const SOURCE_REF_LABELS = [
+  "交易单号", "商家订单号", "商家单号", "订单号", "商户单号", "流水号",
+];
 
 const TIME_LABELS = ["支付时间", "交易时间", "创建时间", "付款时间", "记账时间", "时间"];
 
@@ -586,7 +631,12 @@ function isMerchantCandidate(line: string): boolean {
  * 取标签值：先在句段分隔符处截断取第一段（避免把「，当前可用额度45,000.00元」吞进商户名），
  * 再做噪声 / 金额 / 日期校验。
  */
-function extractLabeledValue(lines: string[], labels: string[]): string | null {
+function extractLabeledValue(
+  lines: string[],
+  labels: string[],
+  options?: { allowPaymentChannelNoise?: boolean },
+): string | null {
+  const allowPaymentChannelNoise = options?.allowPaymentChannelNoise === true;
   for (const label of labels) {
     for (let i = 0; i < lines.length; i += 1) {
       const original = normalizeLine(lines[i] ?? "");
@@ -603,23 +653,33 @@ function extractLabeledValue(lines: string[], labels: string[]): string | null {
         if (after === "" || /[\s:：]/.test(after)) {
           // 繁简为 1-to-1 映射，同一偏移切片回原文，保留用户原始繁简文字。
           const rest = firstClause(original.slice(afterIndex).replace(/^[\s:：]*/, ""));
+          const restIsChannel =
+            allowPaymentChannelNoise && PAYMENT_CHANNEL_VALUES.has(toSimplifiedForMatch(rest));
           if (
             rest &&
-            !isNoiseLine(rest) &&
-            !isKnownFieldLabel(rest) &&
-            !looksLikeAmountLine(rest) &&
-            !looksLikeDateLine(rest)
+            (restIsChannel ||
+              (!isNoiseLine(rest) &&
+                !isKnownFieldLabel(rest) &&
+                !looksLikeAmountLine(rest) &&
+                !looksLikeDateLine(rest)))
           ) {
             return rest;
           }
           for (let j = i + 1; j < lines.length; j += 1) {
             const next = normalizeLine(lines[j] ?? "");
-            if (!next || isNoiseLine(next)) {
+            if (!next) {
               continue;
             }
-            // 双栏 OCR 标签块污染守卫：下一行本身是已知字段标签 → 放弃跨行抓取。
+            // 双栏 OCR 标签块污染守卫必须先于噪声判断：
+            // 「支付奖励」等同时属于 NOISE_LINES 与 KNOWN_FIELD_LABELS，
+            // 若先按噪声 continue，会滑到下方标签行（如「订单号」）把标签当成值。
             if (isKnownFieldLabel(next)) {
               return null;
+            }
+            const nextIsChannel =
+              allowPaymentChannelNoise && PAYMENT_CHANNEL_VALUES.has(toSimplifiedForMatch(next));
+            if (isNoiseLine(next) && !nextIsChannel) {
+              continue;
             }
             const head = firstClause(next);
             if (!head || looksLikeAmountLine(head) || looksLikeDateLine(head)) {
@@ -695,7 +755,7 @@ function extractAmount(lines: string[]): { candidate: AmountCandidate | null } {
     }
 
     const scanLine = normalizeLine(lines[scanIndex] ?? "");
-    for (const clause of splitClauses(scanLine)) {
+    for (const clause of splitClauses(scanLine).flatMap(splitStrongLabelSegments)) {
       const blocked = hasKeyword(clause, AMOUNT_BLOCK_KEYWORDS);
       let labelBoost = 0;
       if (clause.includes("实付") || clause.includes("实际支付")) {
@@ -750,7 +810,9 @@ function extractAmount(lines: string[]): { candidate: AmountCandidate | null } {
 }
 
 function extractAccountHint(lines: string[]): string | undefined {
-  const labeled = extractLabeledValue(lines, ACCOUNT_LABELS);
+  const labeled = extractLabeledValue(lines, ACCOUNT_LABELS, {
+    allowPaymentChannelNoise: true,
+  });
   if (labeled) {
     return cleanMerchant(labeled) ?? undefined;
   }
@@ -758,6 +820,18 @@ function extractAccountHint(lines: string[]): string | undefined {
     const match = /尾号\s*(\d{3,4})\s*的?(信用卡|储蓄卡|借记卡)/.exec(toSimplifiedForMatch(line));
     if (match) {
       return String(match[2]) + "（尾号" + String(match[1]) + "）";
+    }
+  }
+  // 双栏布局兜底：标签下方无值时，直接扫描「XX银行信用卡（1234）」形态。
+  for (const rawLine of lines) {
+    const line = normalizeLine(rawLine);
+    const match = BANK_CARD_TAIL_RE.exec(toSimplifiedForMatch(line));
+    if (match && typeof match.index === "number") {
+      const original = line.slice(match.index, match.index + match[0].length);
+      const cleaned = cleanMerchant(original);
+      if (cleaned) {
+        return cleaned;
+      }
     }
   }
   for (const keyword of ["零钱通", "零钱", "花呗", "余额宝", "亲属卡"]) {
@@ -788,7 +862,25 @@ function extractSourceRef(lines: string[]): string | undefined {
           continue;
         }
         const value = /[A-Za-z0-9]{6,}/.exec(next);
-        return value?.[0];
+        if (value?.[0]) {
+          return value[0];
+        }
+        // 下一非空行不是单号（多半是另一个标签）→ 交由下方双栏兜底。
+        break;
+      }
+    }
+  }
+  // 双栏兜底：全文确实出现单号标签时，取独立成行的 20..36 位官方单号
+  // （避开 16..19 位银行卡号与 11 位手机号）。
+  const hasRefLabel = lines.some((rawLine) => {
+    const simplified = toSimplifiedForMatch(normalizeLine(rawLine));
+    return SOURCE_REF_LABELS.some((label) => simplified.includes(label));
+  });
+  if (hasRefLabel) {
+    for (const rawLine of lines) {
+      const value = normalizeLine(rawLine);
+      if (/^\d{20,36}$/.test(value)) {
+        return value;
       }
     }
   }

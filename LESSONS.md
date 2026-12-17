@@ -90,3 +90,12 @@
 - **修复**：在 `apps/web/src/App.tsx:200-233` 新增「切回 `overview` 自动重拉」与 `document.visibilitychange`（3 秒防抖）自动同步，在 `apps/web/src/components/OverviewPage.tsx` 新增手动「刷新」按钮；在 `apps/api/src/db/sql-repository.ts:179-189,305` 将日期过滤与排序全部改为 `julianday(occurred_at)`，并在 `tests/api/m2-mutations.test.ts:488-534` 补齐跨时区回归测试。
 - **预防**：① 凡存在外部异步写入源（Webhook / 邮件 / 捷径）的 PWA，顶层共享总览状态必须在切回该页与 `visibilitychange === "visible"` 时自动重拉并提供手动刷新；② SQLite / D1 中涉及跨时区 ISO-8601 比较与排序一律使用 `julianday(...)` 而非纯字典序比较。
 - **影响范围**：`apps/web/src/App.tsx`、`apps/web/src/components/OverviewPage.tsx`、`apps/api/src/db/sql-repository.ts`、`tests/api/m2-mutations.test.ts`
+
+### [2026-12-17] OCR 双栏标签块守卫必须先于噪声跳过，且连写子句中的「实付」不可被前置优惠词连带封锁
+
+- **状态**：已闭环
+- **现象**：① 支付宝繁体双栏「賬單詳情」截图被误识别为 `merchant = "訂單號"` 且 `accountHint` / `sourceRef` 为空；② 无标点连写 `总优惠¥13.98实付￥23` 叠加底部赔付文案时，金额误抓为赔付金额 `2.00`，`支付方式` 下的 `支付宝` 被当噪声跳过而误抓下一行标题。
+- **根因**：① `extractLabeledValue` 跨行抓取时先执行 `isNoiseLine(next) -> continue` 再检查 `isKnownFieldLabel(next) -> return null`，导致同时存在于两个集合的「支付奖励」绕过双栏守卫；叠加 `TRADITIONAL_TO_SIMPLIFIED_PAIRS` 缺失 `訂→订`，使下方「訂單號」未命中已知标签表而被当成商户名；② `extractAmount` 在子句级判断 `blocked`，无标点连写时前置 `优惠` 把整句连带后面的 `实付￥23` 一并标为 `blocked`，且 `AMOUNT_BLOCK_KEYWORDS` 缺少赔付类干扰词。
+- **修复**：在 `packages/core/src/ingestion/ocr-parser.ts` 中：① 将 `isKnownFieldLabel(next)` 守卫提前至 `isNoiseLine(next)` 之前；② 补齐 `訂订` 等 1-to-1 繁体映射并增强双栏银行卡与 20..36 位官方单号兜底；③ `extractAccountHint` 穿透 `支付宝` / `微信支付` 渠道值；④ 新增 `splitStrongLabelSegments` 在强实付标签前二次切分并增补 `赔/赔付/赔偿/免单` 干扰词。
+- **预防**：① 双栏 OCR 解析的「已知标签终止守卫」优先级必须恒高于「噪声跳过」；② 扩展繁简表严格维持 1-to-1 等长替换；③ 所有新增 OCR 版面回归测试必须完全脱敏并落在 `tests/core/ocr-parser.test.ts`（本次新增 4 项回归，共 38 项）。
+- **影响范围**：`packages/core/src/ingestion/ocr-parser.ts`、`tests/core/ocr-parser.test.ts`

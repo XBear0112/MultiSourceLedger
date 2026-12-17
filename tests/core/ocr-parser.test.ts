@@ -354,3 +354,90 @@ describe("parseOcrRawText 千分位与噪声回归", () => {
     expect(r.missingFields).toContain("merchant");
   });
 });
+
+describe("parseOcrRawText 双栏标签块与连写金额回归（完全脱敏合成样本）", () => {
+  it("回归 1：支付宝繁体双栏「賬單詳情」不把「訂單號」当商户", () => {
+    const result = parseOcrRawText(
+      [
+        "支付寶",
+        "賬單詳情",
+        "支付時間",
+        "付款方式",
+        "商品說明",
+        "支付獎勵",
+        "訂單號",
+        "商家訂單號",
+        "2026-12-17 10:44:13",
+        "招商銀行信用卡（1234）＞",
+        "淘宝闪购",
+        "-23.00",
+        "2026121700000000000000000001",
+      ].join("\n"),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.channel).toBe("alipay");
+    expect(result.amountCents).toBe(2300);
+    expect(result.merchant).toBe("淘宝闪购");
+    expect(result.merchant).not.toBe("訂單號");
+    expect(result.occurredAt).toBe("2026-12-17T10:44:13+08:00");
+    expect(result.accountHint).toBe("招商銀行信用卡（1234）");
+    expect(result.sourceRef).toBe("2026121700000000000000000001");
+  });
+
+  it("回归 2：无标点连写「总优惠¥13.98实付￥23」＋赔付干扰＋支付方式穿透", () => {
+    const result = parseOcrRawText(
+      [
+        "23:18",
+        "5G",
+        "←商家正在备餐",
+        "闪购专送",
+        "闪购 测试砂锅土豆粉面（示例店）",
+        "共1件",
+        "总优惠¥13.98实付￥23",
+        "送达赔2元",
+        "支付方式",
+        "支付宝",
+        "订单信息～",
+        "价格明细",
+        "支付时间",
+        "2026-12-17 11:20:05",
+        "订单号",
+        "2026121700000000000000000002",
+      ].join("\n"),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.amountCents).toBe(2300);
+    expect(result.amountCents).not.toBe(200);
+    expect(result.amountCents).not.toBe(1398);
+    expect(result.merchant).toBe("闪购 测试砂锅土豆粉面（示例店）");
+    expect(result.accountHint).toBe("支付宝");
+    expect(result.accountHint).not.toBe("订单信息～");
+    expect(result.sourceRef).toBe("2026121700000000000000000002");
+  });
+
+  it("回归 3：16 位银行卡号不被双栏单号兜底误抽为 sourceRef", () => {
+    const result = parseOcrRawText(
+      [
+        "支付寶",
+        "賬單詳情",
+        "訂單號",
+        "商家訂單號",
+        "商品說明",
+        "6222021234561234",
+        "淘宝闪购",
+        "-23.00",
+      ].join("\n"),
+      { capturedAt: "2026-12-17T10:44:13+08:00" },
+    );
+    expect(result.amountCents).toBe(2300);
+    expect(result.sourceRef).toBeUndefined();
+  });
+
+  it("回归 3b：新增噪声规则为整行精确匹配，不误杀正常商户名", () => {
+    const r = parseOcrRawText("微信支付\n支付成功\n发票便利店\n¥12.00", {
+      capturedAt: "2026-12-17T10:44:13+08:00",
+    });
+    expect(r.merchant).toBe("发票便利店");
+    expect(r.amountCents).toBe(1200);
+  });
+});
