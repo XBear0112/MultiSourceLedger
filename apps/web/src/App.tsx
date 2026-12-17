@@ -4,8 +4,18 @@ import {
   ApiError,
   createApiClient,
   type ApiClient,
+  type CreateTransactionInput,
   type CreateTransactionResponse,
 } from "./lib/api";
+import {
+  enqueueQuickAdd,
+  flushOfflineQueue,
+  readOfflineQueue,
+  removeQueuedItem,
+  resetQueuedItemToPending,
+  type EnqueueOutcome,
+  type QueuedQuickAddItem,
+} from "./lib/offline-queue";
 import { UNCATEGORIZED_TOKEN, type TransactionsFilterState } from "./lib/transactions-filter";
 import {
   applyTheme,
@@ -15,6 +25,7 @@ import {
   type ThemePreference,
 } from "./lib/theme";
 import { AuthGate } from "./components/AuthGate";
+import { OfflineQueueBanner } from "./components/OfflineQueueBanner";
 import { OverviewPage, type NavTab } from "./components/OverviewPage";
 import { QuickAddDrawer } from "./components/QuickAddDrawer";
 import { InboxPage } from "./components/InboxPage";
@@ -70,6 +81,20 @@ export function App() {
     token: number;
     filter: Partial<TransactionsFilterState>;
   } | null>(null);
+
+  // ---------------- M4-D 弱网重试队列 ----------------
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine !== false,
+  );
+  const [offlineQueue, setOfflineQueue] = useState<QueuedQuickAddItem[]>(() => readOfflineQueue());
+  const [queueFlushing, setQueueFlushing] = useState(false);
+  /** 互斥锁：防止 online + visibilitychange + 手动点击并发重入 */
+  const flushingRef = useRef(false);
+  const flushRef = useRef<() => Promise<void>>(async () => {});
+  const authStatusRef = useRef<AuthStatus>(authStatus);
+  useEffect(() => {
+    authStatusRef.current = authStatus;
+  }, [authStatus]);
 
   /**
    * 使用者主动导航（侧栏 / 底栏 / 「查看全部流水」）：切到流水明细时必须清掉上一次的下钻筛选，
@@ -251,6 +276,110 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (authStatusRef.current === "ready") {
+        void flushRef.current();
+      }
+    };
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  /** 串行同步离线队列：只处理 pending 条目，任何一条成功后立即刷新总览 */
+  const flushQueue = useCallback(async () => {
+    if (flushingRef.current || authStatusRef.current !== "ready") {
+      return;
+    }
+    const current = readOfflineQueue();
+    if (!current.some((item) => item.state === "pending")) {
+      setOfflineQueue(current);
+      return;
+    }
+    flushingRef.current = true;
+    setQueueFlushing(true);
+    try {
+      const result = await flushOfflineQueue((payload) => api.createTransaction(payload));
+      setOfflineQueue(result.queue);
+      if (result.syncedCount > 0) {
+        showToast(`已自动同步 ${result.syncedCount} 笔离线记账`);
+        onDataChanged();
+      }
+    } finally {
+      flushingRef.current = false;
+      setQueueFlushing(false);
+    }
+  }, [api, onDataChanged, showToast]);
+
+  useEffect(() => {
+    flushRef.current = flushQueue;
+  }, [flushQueue]);
+
+  /** 登录就绪且在线 → 自动同步待发条目 */
+  useEffect(() => {
+    if (authStatus === "ready" && isOnline) {
+      void flushQueue();
+    }
+  }, [authStatus, isOnline, flushQueue]);
+
+  /** 切回前景且在线有 pending 项 → 自动同步 */
+  useEffect(() => {
+    if (authStatus !== "ready" || typeof document === "undefined") {
+      return;
+    }
+    const handleVisible = () => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        return;
+      }
+      if (!readOfflineQueue().some((item) => item.state === "pending")) {
+        return;
+      }
+      void flushRef.current();
+    };
+    document.addEventListener("visibilitychange", handleVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisible);
+    };
+  }, [authStatus]);
+
+  const handleEnqueueOffline = useCallback(
+    (
+      payload: CreateTransactionInput & { sourceRef: string },
+      reason: string | null,
+    ): EnqueueOutcome => {
+      const result = enqueueQuickAdd(payload, { lastError: reason });
+      setOfflineQueue(result.queue);
+      if (result.ok) {
+        showToast("已加入离线待同步队列，联网后自动记账");
+        return { ok: true };
+      }
+      // 把 enqueueQuickAdd 的真实原因（队满 / 存储配额不足等）原样交给抽屉展示
+      return { ok: false, error: result.error };
+    },
+    [showToast],
+  );
+
+  const handleRetryQueuedItem = useCallback((id: string) => {
+    setOfflineQueue(resetQueuedItemToPending(id));
+    void flushRef.current();
+  }, []);
+
+  const handleRemoveQueuedItem = useCallback((id: string) => {
+    setOfflineQueue(removeQueuedItem(id));
+  }, []);
+
   const handleQuickAddSaved = useCallback(
     (result: CreateTransactionResponse, meta: { userPickedCategory: boolean }) => {
       const tx = result.transaction;
@@ -411,6 +540,15 @@ export function App() {
           </div>
         </header>
 
+        <OfflineQueueBanner
+          isOnline={isOnline}
+          queue={offlineQueue}
+          flushing={queueFlushing}
+          onRetryAll={() => void flushQueue()}
+          onRetryItem={handleRetryQueuedItem}
+          onRemoveItem={handleRemoveQueuedItem}
+        />
+
         {dataError && (
           <div className="mb-4 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
             {dataError}
@@ -534,6 +672,8 @@ export function App() {
         onClose={() => setQuickAddOpen(false)}
         onSaved={handleQuickAddSaved}
         onNavigateSettings={() => setActiveTab("settings")}
+        isOnline={isOnline}
+        onEnqueueOffline={handleEnqueueOffline}
       />
 
       {/* 总览页共用的详情 / 编辑 / 删除抽屉 */}

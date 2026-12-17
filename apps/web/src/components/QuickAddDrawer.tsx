@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Account, Category } from "@ledger/core";
-import type { ApiClient, CreateTransactionResponse } from "../lib/api";
+import type { ApiClient, CreateTransactionInput, CreateTransactionResponse } from "../lib/api";
+import {
+  classifyQueueError,
+  createClientSourceRef,
+  type EnqueueOutcome,
+} from "../lib/offline-queue";
 import {
   applyKeypadKey,
   buildQuickAddPayload,
@@ -38,6 +43,13 @@ export interface QuickAddDrawerProps {
   onSaved: (result: CreateTransactionResponse, meta: { userPickedCategory: boolean }) => void;
   /** 当前模式无分类时引导去设置页初始化 */
   onNavigateSettings: () => void;
+  /** 当前是否在线：离线时直接入队，不发请求 */
+  isOnline: boolean;
+  /** 离线 / 弱网失败时入队；失败时携带真实原因文案（队满 / 存储不可用等） */
+  onEnqueueOffline: (
+    payload: CreateTransactionInput & { sourceRef: string },
+    reason: string | null,
+  ) => EnqueueOutcome;
 }
 
 /**
@@ -52,6 +64,8 @@ export function QuickAddDrawer({
   onClose,
   onSaved,
   onNavigateSettings,
+  isOnline,
+  onEnqueueOffline,
 }: QuickAddDrawerProps) {
   const [mode, setMode] = useState<QuickAddMode>("expense");
   const [amountInput, setAmountInput] = useState("0");
@@ -156,19 +170,49 @@ export function QuickAddDrawer({
       return;
     }
 
-    setSubmitting(true);
-    setError(null);
-    try {
-      const result = await api.createTransaction(built.payload);
+    // 发送前生成确定性幂等引用：半路断网后即便服务端已落库，重试也 100% 幂等
+    const sourceRef = createClientSourceRef();
+    const payloadWithRef = { ...built.payload, sourceRef };
+    const clearForm = (): void => {
       setAmountInput("0");
       setNote("");
       setMerchant("");
+    };
+
+    // 离线与可重试失败共用同一套「入队成功即清表单关闭，失败则就地报错」处理
+    const enqueueOrSetError = (reason: string): void => {
+      const outcome = onEnqueueOffline(payloadWithRef, reason);
+      if (outcome.ok) {
+        clearForm();
+        onClose();
+      } else {
+        setError(outcome.error);
+      }
+    };
+
+    if (!isOnline) {
+      enqueueOrSetError("当前处于离线状态");
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const result = await api.createTransaction(payloadWithRef);
+      clearForm();
       onSaved(result, { userPickedCategory: categoryId !== null });
       onClose();
     } catch (submitError) {
-      setError(
-        submitError instanceof Error ? submitError.message : "记账失败，请稍后重试",
-      );
+      const message =
+        submitError instanceof Error ? submitError.message : "记账失败，请稍后重试";
+      const kind = classifyQueueError(submitError);
+      if (kind === "retryable" || kind === "auth_required") {
+        // 携带同一个 sourceRef 入队，确保后续重试不重复记账
+        enqueueOrSetError(message);
+      } else {
+        // 4xx 业务/表单错误：不入队，让用户当场修正
+        setError(message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -184,6 +228,8 @@ export function QuickAddDrawer({
     submitting,
     onSaved,
     onClose,
+    isOnline,
+    onEnqueueOffline,
   ]);
 
   if (!open) {

@@ -131,6 +131,8 @@ export interface TransactionListResponse {
 }
 
 export interface CreateTransactionInput {
+  /** 可选客户端幂等键（1..128 字符）：弱网重发同一笔快记时服务端据此去重 */
+  sourceRef?: string;
   occurredAt: string;
   merchant: string;
   amount: string | number;

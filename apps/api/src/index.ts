@@ -32,6 +32,15 @@ import { createAnalyticsRoutes } from "./routes/analytics.ts";
 import { createExportRoutes } from "./routes/export.ts";
 import { createIngestExtraRoutes } from "./routes/ingest-extra.ts";
 import {
+  handleEmailMessage,
+  isRecipientAllowed,
+  isSenderAllowed,
+  type EmailHandleResult,
+  type EmailHandlerDeps,
+  type EmailRejectReason,
+  type IncomingEmailMessage,
+} from "./email/handler.ts";
+import {
   ALLOWED_DIRECTIONS,
   ALLOWED_SOURCE_TYPES,
   ALLOWED_TX_TYPES,
@@ -50,6 +59,12 @@ export interface Env {
   LLM_API_URL?: string;
   LLM_API_KEY?: string;
   LLM_MODEL?: string;
+  /** 逗号/分号分隔的发件人白名单（精确地址或 @domain / *.domain）；未配置时 fail-closed */
+  ALLOWED_EMAIL_SENDERS?: string;
+  /** 可选：逗号/分号分隔的允许收件地址；未配置则不校验收件人 */
+  EMAIL_INGEST_RECIPIENT?: string;
+  /** 可选：邮件体积上限（字节，整数 1..25000000），默认 5242880（5 MiB） */
+  EMAIL_MAX_BYTES?: string;
 }
 
 const ALLOWED_MATCH_MODES: ReadonlySet<string> = new Set<RuleMatchMode>([
@@ -797,6 +812,26 @@ export function createApp(deps: AppDeps = {}) {
       return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
     }
 
+    // 可选客户端幂等键：弱网/断网重发同一笔手工快记必须 100% 幂等，绝不重复记账。
+    // 未提供时保持既有行为不变（沿用「时间+金额+商户」字段指纹）。
+    let clientSourceRef: string | undefined;
+    if (parsedBody.sourceRef !== undefined) {
+      if (typeof parsedBody.sourceRef !== "string") {
+        return c.json(
+          { ok: false, error: "sourceRef must be a non-empty string of 1..128 characters" },
+          400,
+        );
+      }
+      const trimmedSourceRef = parsedBody.sourceRef.trim();
+      if (trimmedSourceRef.length < 1 || trimmedSourceRef.length > 128) {
+        return c.json(
+          { ok: false, error: "sourceRef must be a non-empty string of 1..128 characters" },
+          400,
+        );
+      }
+      clientSourceRef = trimmedSourceRef;
+    }
+
     const occurredAt = typeof parsedBody.occurredAt === "string" ? parsedBody.occurredAt.trim() : "";
     if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
       return c.json({ ok: false, error: "occurredAt must be a valid ISO-8601 timestamp" }, 400);
@@ -842,6 +877,7 @@ export function createApp(deps: AppDeps = {}) {
 
     const draft: IngestDraft = {
       sourceType: "manual_web",
+      ...(clientSourceRef !== undefined ? { sourceRef: clientSourceRef } : {}),
       occurredAt,
       amountCents,
       currency:
@@ -2151,5 +2187,14 @@ export function createApp(deps: AppDeps = {}) {
   return app;
 }
 
+export { handleEmailMessage, isRecipientAllowed, isSenderAllowed };
+export type { EmailHandleResult, EmailHandlerDeps, EmailRejectReason, IncomingEmailMessage };
+
 const app = createApp();
-export default app;
+
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
+  async email(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext): Promise<void> {
+    await handleEmailMessage(message as unknown as IncomingEmailMessage, env);
+  },
+};

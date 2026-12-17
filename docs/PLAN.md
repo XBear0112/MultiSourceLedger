@@ -39,9 +39,10 @@
   - 实测备注（2026-12-17）：已完成 M3-A～M3-D 四个垂直切片、零依赖响应式纯 SVG 图表、浏览器端 XLSX/CSV（UTF-8 & GB18030）/JSON（`ExportJsonBundle v1` 幂等备份还原 + 通用交易数组）本地解析与分片导入工作台、全量/区间 JSON & CSV 导出及双轴独立 `code-review` 全量整改闭环（`0001_init.sql` 零迁移、零新增依赖、`npm.cmd run check` 23 档 / 348 项测试 + `vite build` 全绿）并完成线上同源部署（交接详见 `docs/HANDOFF_M4.md`）。
 
 ### M4：邮件账单自动转发与 iOS 体验精修
-- [ ] 接入 Cloudflare Email Routing，自动接收并解析银行月结账单邮件入库。
-- [ ] 整理并导出 3 套开箱即用 iOS 捷径模板（轻点背面截屏 OCR、银行动账短信自动触发、极速手工弹窗）。
-- [ ] PWA 离线提示与弱网重试队列打磨。
+- [x] 接入 Cloudflare Email Routing，自动接收并解析银行月结账单邮件入库。
+- [x] 整理并导出 3 套开箱即用 iOS 捷径模板（轻点背面截屏 OCR、银行动账短信自动触发、极速手工弹窗）。
+- [x] PWA 离线提示与弱网重试队列打磨。
+  - 实测备注（2026-12-17）：已完成 M4-A～M4-D 四个垂直切片（零依赖跨端 MIME 与招行信用卡电子账单解析＋通用表格兜底、Cloudflare Email Routing `email()` 处理器＋fail-closed 白名单安全边界、繁/简对照 `docs/IOS_SHORTCUTS.md` 与 3 套脱敏蓝图及端到端契约测试、后端 `POST /api/transactions` `sourceRef` 幂等＋前端零 DOM 弱网重试队列＋PWA 图标清单与离线横幅）及双轴独立 `code-review` 整改闭环（`0001_init.sql` 零迁移、零新增依赖、`npm.cmd run check` 29 档 / 435 项测试 + `vite build` 全绿）；已同源部署上线（Worker Version `<redacted-version-id>`），线上 Email Routing 域名绑定待自订网域就绪后在 Cloudflare Dashboard 启用。
 
 ### M5：开源就绪与收尾审查
 - [ ] 验证本机 SQLite / Docker 离线运行模式。

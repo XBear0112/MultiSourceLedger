@@ -28,6 +28,16 @@
     "run_worker_first": ["/api/*"]
   },
 
+  // M4-B Cloudflare Email Routing（域名就绪后再启用，切勿在此写入假域名）：
+  // 1) Cloudflare Dashboard → Email → Email Routing → 为托管域名开启 Email Routing，
+  //    并把收件地址（如 ledger@<your-domain>）的 Catch-all / 自定义地址指向本 Worker。
+  // 2) 在本 Worker 的 Settings → Variables and Secrets 中配置：
+  //    - ALLOWED_EMAIL_SENDERS（必填，缺失即 fail-closed 拒收）：
+  //      逗号或分号分隔，支持精确地址与域名后缀，例如 "user@example.com,@cmbchina.com,*.cmbchina.com"。
+  //    - EMAIL_INGEST_RECIPIENT（可选）：允许的收件地址，例如 "ledger@<your-domain>"。
+  //    - EMAIL_MAX_BYTES（可选）：邮件体积上限字节数，1..25000000，默认 5242880（5 MiB）。
+  // 3) 本文件无需新增 routes / email 字段：Email Routing 绑定在 Dashboard 侧完成。
+
   // M1 已啟用線上 D1（APAC），Schema 遷移位於 apps/api/migrations/
   "d1_databases": [
     {

@@ -117,3 +117,13 @@
 - **修复**：`apps/web/src/components/ImportWorkbench.tsx` 的 `finalDrafts` 改为 `remapDraftReferences(allDrafts, { categoryIdMap, accountIdMap }, { categoryIds: validCategoryIds, accountIds: validAccountIds })`，并把 `handleImport` 依赖数组中的 `remappedDrafts` 同步改为 `allDrafts`；同时移除分片落库前的中途 `await loadMetadata()`（会并发重跑 Step 2 预检并覆写 `selected`），改在落库完成后统一刷新，异常分支只要「已落库或已补建」一律刷新 `onDataChanged()` / `loadMetadata()`。
 - **预防**：① 有损清洗（剥离悬空引用）产出的衍生数组只能用于预览，绝不可作为写入路径的输入；写入路径必须始终从原始草稿重新派生。② 任何在异步流程中途刷新「会触发下游派生重算」的状态，都必须推迟到流程结束后，否则会与进行中的写入并发竞态。③ 自动化防线：`tests/web/json-import.test.ts` 新增「两次 remap：预检剥离数组 vs 原始草稿对最终映射表」对比回归测试。
 - **影响范围**：apps/web/src/components/ImportWorkbench.tsx、apps/web/src/lib/json-import.ts、tests/web/json-import.test.ts、备份还原、引用重映射
+
+### [2026-12-17] 展示层不可混用「元」与「分」，且跨 await 的 storage 变更不可用陈旧快照整表覆盖
+
+- **状态**：已闭环
+- **现象**：M4-D 代码审查打回 2 处高危：① 离线队列横幅把 `CreateTransactionInput.amount`（单位「元」）直接喂给只接受整型「分」的 `formatCents`，`100` 错显为 `¥ 1.00`，`35.5` 直接抛 `Invalid amountCents` 崩掉整棵 React 树；② `flushOfflineQueue` 在 `await sender(...)` 期间持有陈旧内存快照，弱网耗时中用户新入队的条目被 `writeOfflineQueue([])` 静默擦除（永久丢账），用户已删除的条目也可能被复活。
+- **根因**：① 金额在契约里有两种单位（入参「元」、内部「整型分」），展示层跳过 `parseAmountToCents` 直接格式化就必然错位；② 「读—改—写」跨越 `await` 时，局部快照与 storage 真实内容已不再一致，整表写回必然覆盖期间的并发变更。
+- **修复**：① 在 `apps/web/src/lib/offline-queue.ts` 抽出纯函数 `formatQueuedAmount`（`parseAmountToCents` → `formatCents`，解析失败安全回退 `String(amount)`），`OfflineQueueBanner.tsx` 改为调用它；② `flushOfflineQueue` 改为每轮迭代重新 `readOfflineQueue` 取最新队列，只按 `item.id` 单条删除/单条状态更新后写回，并用 `processedIds` 防同轮重复发送与死循环；③ `onEnqueueOffline` 返回 `{ ok: false; error }`，抽屉展示 `enqueueQuickAdd` 的真实原因（队满 / QuotaExceededError）而非写死文案。
+- **预防**：① 任何金额展示必须显式确认单位，入参「元」一律先 `parseAmountToCents` 再 `formatCents`，禁止把原始入参直接喂给 `formatCents`；② 任何跨 `await` 的「读—改—写」持久化都必须重新读取最新状态后做**单条**增量变更，禁止整表写回旧快照；③ 自动化防线：`tests/web/offline-queue.test.ts` 新增 `formatQueuedAmount`（`100`/`35.5`/`"18.5"`/`"invalid"`）与两条并发回归（await 期间入队不丢账、await 期间删除不复活），`npm.cmd run check` 全绿（434 tests）。
+- **影响范围**：apps/web/src/lib/offline-queue.ts、apps/web/src/components/OfflineQueueBanner.tsx、apps/web/src/components/QuickAddDrawer.tsx、apps/web/src/App.tsx、tests/web/offline-queue.test.ts、离线队列、金额展示
+

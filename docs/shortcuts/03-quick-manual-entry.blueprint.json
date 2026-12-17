@@ -1,0 +1,120 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ios-quick-manual-entry",
+  "name": "极速手工弹窗快记",
+  "nameTraditional": "極速手動彈窗快記",
+  "trigger": "主屏幕图标 / 锁屏小组件 / 操作按钮（Action Button）手动点按触发",
+  "webhook": {
+    "method": "POST",
+    "urlTemplate": "https://<YOUR_DOMAIN>/api/ingest/webhook",
+    "headers": {
+      "Authorization": "Bearer <YOUR_WEBHOOK_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "payloadTemplate": {
+      "mode": "structured",
+      "sourceType": "ios_shortcut_manual",
+      "occurredAt": "{{formattedDate}}",
+      "amount": "{{inputAmount}}",
+      "direction": "{{selectedDirection}}",
+      "txType": "{{selectedTxType}}",
+      "merchant": "{{inputMerchant}}",
+      "accountHint": "{{inputAccountHint}}",
+      "note": "{{inputNote}}",
+      "sourceRef": "{{clientIdempotencyRef}}"
+    }
+  },
+  "steps": [
+    {
+      "order": 1,
+      "actionZhHans": "要求输入",
+      "actionZhHant": "要求輸入",
+      "config": "提示「金额」，类型 数字",
+      "outputVar": "inputAmount"
+    },
+    {
+      "order": 2,
+      "actionZhHans": "要求输入",
+      "actionZhHant": "要求輸入",
+      "config": "提示「商户」，类型 文本",
+      "outputVar": "inputMerchant"
+    },
+    {
+      "order": 3,
+      "actionZhHans": "从菜单选择",
+      "actionZhHant": "從選單選擇",
+      "config": "提示「收支类型」，选项：支出、收入。在两个菜单分支里分别「设定变量」：支出分支把 selectedDirection 设为 out；收入分支把 selectedDirection 设为 in",
+      "outputVar": "selectedDirection"
+    },
+    {
+      "order": 4,
+      "actionZhHans": "设定变量",
+      "actionZhHant": "設定變數",
+      "config": "承接步骤 3 的同一菜单分支再设第二个变量：支出分支把 selectedTxType 设为 expense；收入分支把 selectedTxType 设为 income（两个分支各写一次，勿写死常量）",
+      "outputVar": "selectedTxType"
+    },
+    {
+      "order": 5,
+      "actionZhHans": "要求输入",
+      "actionZhHant": "要求輸入",
+      "config": "提示「备注」，类型 文本，可留空",
+      "outputVar": "inputNote"
+    },
+    {
+      "order": 6,
+      "actionZhHans": "要求输入",
+      "actionZhHant": "要求輸入",
+      "config": "提示「账户提示（选填）」，类型 文本，可留空；留空时请求体不要添加 accountHint 字段",
+      "outputVar": "inputAccountHint"
+    },
+    {
+      "order": 7,
+      "actionZhHans": "格式化日期",
+      "actionZhHant": "格式化日期",
+      "config": "日期选「当前日期」；展开 > → ISO 8601 → 打开「包含时间」",
+      "outputVar": "formattedDate"
+    },
+    {
+      "order": 8,
+      "actionZhHans": "文本",
+      "actionZhHant": "文字",
+      "config": "用 manual-{{formattedDate}} 拼出每次运行唯一的幂等引用（切勿写死固定常量，否则第 2 笔起会被幂等去重全部跳过）；也可省略本步并在请求体里不填 sourceRef 字段",
+      "outputVar": "clientIdempotencyRef"
+    },
+    {
+      "order": 9,
+      "actionZhHans": "获取 URL 内容",
+      "actionZhHant": "取得 URL 內容",
+      "config": "URL=https://<YOUR_DOMAIN>/api/ingest/webhook；方法 POST；标头同 webhook.headers；请求体 JSON 按 payloadTemplate 逐字段添加",
+      "outputVar": "urlContent"
+    },
+    {
+      "order": 10,
+      "actionZhHans": "显示通知",
+      "actionZhHant": "顯示通知",
+      "config": "正文取 draft.merchant + amountFormatted + ingestAction",
+      "outputVar": "result"
+    }
+  ],
+  "notification": {
+    "mode": "structured",
+    "responseKeys": [
+      "draft.merchant",
+      "amountFormatted",
+      "ingestAction"
+    ],
+    "description": "structured 模式返回 draft 对象与 amountFormatted；重复提交同一 sourceRef 会得到 skipped_duplicate"
+  },
+  "samplePayload": {
+    "mode": "structured",
+    "sourceType": "ios_shortcut_manual",
+    "occurredAt": "2026-12-16T20:05:00+08:00",
+    "amount": "68.00",
+    "direction": "out",
+    "txType": "expense",
+    "merchant": "示例书店",
+    "accountHint": "招商银行储蓄卡（尾号0000）",
+    "note": "捷径快记示例（脱敏）",
+    "sourceRef": "manual-shortcut-demo-001"
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ios-back-tap-ocr",
+  "name": "轻点背面截屏 OCR 记账",
+  "nameTraditional": "輕點背面截圖 OCR 記帳",
+  "trigger": "轻点 iPhone 背面三下（设置 → 辅助功能 → 触控 → 轻点背面 → 轻点三下 → 选本捷径）",
+  "webhook": {
+    "method": "POST",
+    "urlTemplate": "https://<YOUR_DOMAIN>/api/ingest/webhook",
+    "headers": {
+      "Authorization": "Bearer <YOUR_WEBHOOK_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "payloadTemplate": {
+      "mode": "raw_text",
+      "sourceType": "ios_shortcut_ocr",
+      "capturedAt": "{{formattedDate}}",
+      "rawText": "{{extractedText}}"
+    }
+  },
+  "steps": [
+    {
+      "order": 1,
+      "actionZhHans": "拍摄屏幕截图",
+      "actionZhHant": "拍攝螢幕截圖",
+      "config": "保持默认，自动截取当前屏幕",
+      "outputVar": "screenshot"
+    },
+    {
+      "order": 2,
+      "actionZhHans": "从图像提取文本",
+      "actionZhHant": "從影像擷取文字",
+      "config": "输入选变量「截屏」；新版 iOS 自动识别中英文，无语言菜单",
+      "outputVar": "extractedText"
+    },
+    {
+      "order": 3,
+      "actionZhHans": "格式化日期",
+      "actionZhHant": "格式化日期",
+      "config": "日期选「当前日期」；展开 > → 日期格式 ISO 8601 → 打开「包含时间」",
+      "outputVar": "formattedDate"
+    },
+    {
+      "order": 4,
+      "actionZhHans": "获取 URL 内容",
+      "actionZhHant": "取得 URL 內容",
+      "config": "URL=https://<YOUR_DOMAIN>/api/ingest/webhook；方法 POST；标头 Authorization=Bearer <YOUR_WEBHOOK_TOKEN> 与 Content-Type=application/json；请求体 JSON 按 payloadTemplate 添加 4 个文本字段",
+      "outputVar": "urlContent"
+    },
+    {
+      "order": 5,
+      "actionZhHans": "显示结果",
+      "actionZhHant": "顯示結果",
+      "config": "文本选变量「URL 的内容」；进阶版可替换为通知卡片",
+      "outputVar": "result"
+    }
+  ],
+  "notification": {
+    "mode": "raw_text",
+    "responseKeys": [
+      "parsed.merchant",
+      "parsed.amountFormatted",
+      "parsed.occurredAt",
+      "ingestAction"
+    ],
+    "description": "解析成功后展示商户、金额与入账动作（inserted / skipped_duplicate / merged_draft / flagged_pending_review）"
+  },
+  "samplePayload": {
+    "mode": "raw_text",
+    "sourceType": "ios_shortcut_ocr",
+    "capturedAt": "2026-12-16T09:20:00+08:00",
+    "rawText": "微信支付\n支付成功\n-¥28.50\n收款方\n示例咖啡店（演示门店）\n支付时间\n2026-12-16 09:15:32\n支付方式\n零钱"
+  }
+}

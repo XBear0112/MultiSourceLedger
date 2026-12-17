@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ios-bank-sms-automation",
+  "name": "银行动账短信自动入账",
+  "nameTraditional": "銀行動帳簡訊自動入帳",
+  "trigger": "iOS 自动化 → 信息 → 发件人/关键词过滤 → 开启「立即运行」→ 收到动账短信自动执行",
+  "webhook": {
+    "method": "POST",
+    "urlTemplate": "https://<YOUR_DOMAIN>/api/ingest/webhook",
+    "headers": {
+      "Authorization": "Bearer <YOUR_WEBHOOK_TOKEN>",
+      "Content-Type": "application/json"
+    },
+    "payloadTemplate": {
+      "mode": "raw_text",
+      "sourceType": "ios_shortcut_sms",
+      "capturedAt": "{{formattedDate}}",
+      "rawText": "{{messageBody}}"
+    }
+  },
+  "steps": [
+    {
+      "order": 1,
+      "actionZhHans": "获取最新信息",
+      "actionZhHant": "取得最新訊息",
+      "config": "自动化触发时由系统传入「信息」内容，无需手填",
+      "outputVar": "messageBody"
+    },
+    {
+      "order": 2,
+      "actionZhHans": "格式化日期",
+      "actionZhHant": "格式化日期",
+      "config": "日期选「当前日期」；展开 > → ISO 8601 → 打开「包含时间」",
+      "outputVar": "formattedDate"
+    },
+    {
+      "order": 3,
+      "actionZhHans": "获取 URL 内容",
+      "actionZhHant": "取得 URL 內容",
+      "config": "URL=https://<YOUR_DOMAIN>/api/ingest/webhook；方法 POST；标头同 webhook.headers；请求体 JSON 按 payloadTemplate 添加 4 个文本字段",
+      "outputVar": "urlContent"
+    },
+    {
+      "order": 4,
+      "actionZhHans": "显示通知",
+      "actionZhHant": "顯示通知",
+      "config": "标题「入账结果」，正文取 parsed.merchant + parsed.amountFormatted + ingestAction",
+      "outputVar": "result"
+    }
+  ],
+  "notification": {
+    "mode": "raw_text",
+    "responseKeys": [
+      "parsed.merchant",
+      "parsed.amountFormatted",
+      "parsed.ok",
+      "ingestAction"
+    ],
+    "description": "动账短信入账后展示商户与金额；验证码等非动账短信 parsed.ok 为 false，不会污染账本"
+  },
+  "samplePayload": {
+    "mode": "raw_text",
+    "sourceType": "ios_shortcut_sms",
+    "capturedAt": "2026-12-16T18:45:00+08:00",
+    "rawText": "【招商银行】您尾号0000的储蓄卡于2026-12-16 18:42:10在示例便利店消费人民币45.00元，余额1000.00元。"
+  }
+}
