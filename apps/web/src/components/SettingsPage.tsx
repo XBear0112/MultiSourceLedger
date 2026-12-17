@@ -9,6 +9,9 @@ import type {
   WebhookTokenSummary,
 } from "@ledger/core";
 import type { ApiClient } from "../lib/api";
+import type { NavTab } from "./OverviewPage";
+import { ImportWorkbench } from "./ImportWorkbench";
+import { ExportBackupPanel } from "./ExportBackupPanel";
 import type { ThemePreference } from "../lib/theme";
 import {
   ACCOUNT_KIND_LABELS,
@@ -25,14 +28,15 @@ import {
   type CategoryTxType,
 } from "../lib/settings-helpers";
 
-type SectionId = "categories" | "accounts" | "rules" | "tokens" | "appearance";
+type SectionId = "categories" | "accounts" | "rules" | "tokens" | "appearance" | "import";
 
 const SECTIONS: ReadonlyArray<{ id: SectionId; label: string }> = [
+  { id: "import", label: "账单导入与备份" },
   { id: "categories", label: "消费分类" },
   { id: "accounts", label: "多账户" },
   { id: "rules", label: "分类规则" },
   { id: "tokens", label: "Webhook 令牌" },
-  { id: "appearance", label: "外观与导入" },
+  { id: "appearance", label: "外观与账号" },
 ];
 
 const ACCOUNT_KINDS: ReadonlyArray<AccountKind> = [
@@ -54,6 +58,8 @@ export interface SettingsPageProps {
   themePref: ThemePreference;
   onThemeChange: (pref: ThemePreference) => void;
   onLogout: () => void;
+  /** 导入完成后一键跳转「待确认」或「流水明细」 */
+  onNavigate?: (tab: NavTab) => void;
 }
 
 interface CategoryFormState {
@@ -143,8 +149,9 @@ export function SettingsPage({
   themePref,
   onThemeChange,
   onLogout,
+  onNavigate,
 }: SettingsPageProps) {
-  const [section, setSection] = useState<SectionId>("categories");
+  const [section, setSection] = useState<SectionId>("import");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1150,6 +1157,19 @@ export function SettingsPage({
         </section>
       )}
 
+      {section === "import" && (
+        <section className="space-y-4">
+          <ImportWorkbench
+            api={api}
+            onDataChanged={onDataChanged}
+            showToast={showToast}
+            {...(onNavigate ? { onNavigate } : {})}
+          />
+
+          <ExportBackupPanel api={api} showToast={showToast} />
+        </section>
+      )}
+
       {section === "appearance" && (
         <section className="space-y-4">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
@@ -1176,12 +1196,6 @@ export function SettingsPage({
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
-            <h3 className="text-sm font-semibold">批量账单导入工作台</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              微信 XLSX/CSV、支付宝 CSV、银行账单浏览器端预解析与去重预览将在 M3 阶段上线。
-            </p>
-          </div>
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
             <button type="button" onClick={onLogout} className={BUTTON_SECONDARY}>

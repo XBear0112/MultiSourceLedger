@@ -3,6 +3,7 @@ import type {
   ClassificationRule,
   IngestDraft,
   Transaction,
+  TxType,
 } from "../domain/transaction.ts";
 import type { LedgerRepository } from "../ports/repository.ts";
 import type { TextLlmClassifier } from "../ports/llm-classifier.ts";
@@ -25,6 +26,24 @@ export interface IngestDraftOutcome {
   sourceHash: string;
   action: IngestAction;
   transactionId: string | null;
+}
+
+/** 预览行：与落库编排共用同一份判定结果（单一事实来源）。 */
+export interface IngestPreviewItem {
+  index: number;
+  sourceHash: string;
+  action: IngestAction;
+  matchedTransactionId: string | null;
+  enrichedFromMerchant: string | null;
+  finalMerchant: string;
+  suggestedCategoryId: string | null;
+  suggestedTxType: TxType;
+  possibleDuplicateIds: string[];
+}
+
+export interface IngestPreviewResult {
+  stats: ReconcileStats;
+  items: IngestPreviewItem[];
 }
 
 export interface IngestServiceOptions {
@@ -123,33 +142,36 @@ function toTransaction(
   };
 }
 
+const EMPTY_STATS: ReconcileStats = {
+  totalInput: 0,
+  inserted: 0,
+  skippedDuplicate: 0,
+  merged: 0,
+  enrichedMerchants: 0,
+  flaggedPendingReview: 0,
+};
+
 /**
- * 统一持久化入账编排：仓储只负责读写，去重／商户补强一律复用 reconcileIngestDrafts（单一事实来源）。
+ * 内部筹备受理计划（落库与预览的唯一共用入口）：
+ * 候选加载（findBySourceHash + findWindowCandidates）、reconcileIngestDrafts、
+ * recordByHash / draftRefsById / seedHashes 与每笔 action 判定全部在此完成，
+ * 保证 ingestDraftsWithRepository 与 previewIngestDraftsWithRepository 永不漂移。
  */
-export async function ingestDraftsWithRepository(
+interface IngestPlan {
+  hashes: string[];
+  loaded: Map<string, Transaction>;
+  stats: ReconcileStats;
+  records: ReconciledTransaction[];
+  recordByHash: Map<string, ReconciledTransaction>;
+  draftRefsById: Map<string, { accountId: string | null; categoryId: string | null }>;
+  actions: IngestAction[];
+}
+
+async function prepareIngestPlan(
   repo: LedgerRepository,
-  drafts: IngestDraft[],
-  options: IngestServiceOptions = {},
-): Promise<IngestServiceResult> {
-  const now = options.now ?? (() => new Date().toISOString());
-  const windowMinutes = options.windowMinutes ?? DEFAULT_WINDOW_MINUTES;
-  const importBatchId = options.importBatchId ?? null;
-
-  if (drafts.length === 0) {
-    return {
-      stats: {
-        totalInput: 0,
-        inserted: 0,
-        skippedDuplicate: 0,
-        merged: 0,
-        enrichedMerchants: 0,
-        flaggedPendingReview: 0,
-      },
-      transactions: [],
-      actions: [],
-    };
-  }
-
+  drafts: ReadonlyArray<IngestDraft>,
+  windowMinutes: number,
+): Promise<IngestPlan> {
   const windowMs = windowMinutes * 60_000;
   const loaded = new Map<string, Transaction>();
   const hashes: string[] = [];
@@ -180,7 +202,7 @@ export async function ingestDraftsWithRepository(
   }
 
   const seeds = Array.from(loaded.values()).map(toSeed);
-  const result = await reconcileIngestDrafts(drafts, { windowMinutes }, seeds);
+  const result = await reconcileIngestDrafts(drafts as IngestDraft[], { windowMinutes }, seeds);
 
   const recordByHash = new Map<string, ReconciledTransaction>();
   for (const record of result.transactions) {
@@ -206,8 +228,61 @@ export async function ingestDraftsWithRepository(
     });
   });
 
-  const nowIso = now();
-  const autoClassify = options.autoClassify !== false;
+  const seedHashes = new Set<string>();
+  for (const seed of seeds) {
+    seedHashes.add(seed.sourceHash);
+    for (const source of seed.mergedSources) {
+      seedHashes.add(source.sourceHash);
+    }
+  }
+
+  const seenInBatch = new Set<string>();
+  const actions: IngestAction[] = [];
+  drafts.forEach((_, index) => {
+    const hash = hashes[index] as string;
+    const record = recordByHash.get(hash);
+    let action: IngestAction;
+    if (seedHashes.has(hash) || seenInBatch.has(hash)) {
+      action = "skipped_duplicate";
+    } else if (!record) {
+      action = "skipped_duplicate";
+    } else if (record.sourceHash !== hash) {
+      action = "merged_draft";
+    } else if (record.possibleDuplicateIds.length > 0) {
+      action = "flagged_pending_review";
+    } else {
+      action = "inserted";
+    }
+    seenInBatch.add(hash);
+    actions.push(action);
+  });
+
+  return {
+    hashes,
+    loaded,
+    stats: result.stats,
+    records: result.transactions,
+    recordByHash,
+    draftRefsById,
+    actions,
+  };
+}
+
+/**
+ * 把受理计划物化为最终流水（含本地规则分类 + 可选 LLM 兜底）。
+ * 落库与预览共用：唯一差别是 nowIso / importBatchId 与是否启用 LLM。
+ */
+async function materializePlan(
+  repo: LedgerRepository,
+  plan: IngestPlan,
+  options: {
+    importBatchId: string | null;
+    nowIso: string | null;
+    autoClassify: boolean;
+    llmClassifier?: TextLlmClassifier | null;
+    llmMinConfidence?: number;
+  },
+): Promise<Array<{ tx: Transaction; changed: boolean; isNew: boolean }>> {
   const llmMinConfidence = options.llmMinConfidence ?? DEFAULT_LLM_MIN_CONFIDENCE;
   // 整个批次仅查询一次规则 / 分类，避免 N+1
   let enabledRules: ClassificationRule[] | null = null;
@@ -228,21 +303,21 @@ export async function ingestDraftsWithRepository(
     return allCategories;
   };
 
-  const transactions: Transaction[] = [];
-  for (const record of result.transactions) {
-    const existing = loaded.get(record.id);
+  const out: Array<{ tx: Transaction; changed: boolean; isNew: boolean }> = [];
+  for (const record of plan.records) {
+    const existing = plan.loaded.get(record.id);
     const changed =
       !existing || (existing.mergedSources ?? []).length !== record.mergedSources.length;
     const tx = toTransaction(
       record,
       existing,
-      importBatchId,
-      changed ? nowIso : null,
-      draftRefsById.get(record.id) ?? EMPTY_DRAFT_REFS,
+      options.importBatchId,
+      changed ? options.nowIso : null,
+      plan.draftRefsById.get(record.id) ?? EMPTY_DRAFT_REFS,
     );
 
     // 仅对「新建或合并后仍无分类」且本次会落库的流水做自动分类
-    if (changed && autoClassify && tx.categoryId === null) {
+    if (changed && options.autoClassify && tx.categoryId === null) {
       const rules = await loadRules();
       const match = rules.length > 0 ? classifyMerchant(tx.merchant, rules) : null;
       if (match) {
@@ -281,8 +356,43 @@ export async function ingestDraftsWithRepository(
       }
     }
 
+    out.push({ tx, changed, isNew: !existing });
+  }
+
+  return out;
+}
+
+/**
+ * 统一持久化入账编排：仓储只负责读写，去重／商户补强一律复用 reconcileIngestDrafts（单一事实来源）。
+ */
+export async function ingestDraftsWithRepository(
+  repo: LedgerRepository,
+  drafts: IngestDraft[],
+  options: IngestServiceOptions = {},
+): Promise<IngestServiceResult> {
+  const now = options.now ?? (() => new Date().toISOString());
+  const windowMinutes = options.windowMinutes ?? DEFAULT_WINDOW_MINUTES;
+  const importBatchId = options.importBatchId ?? null;
+
+  if (drafts.length === 0) {
+    return { stats: { ...EMPTY_STATS }, transactions: [], actions: [] };
+  }
+
+  const plan = await prepareIngestPlan(repo, drafts, windowMinutes);
+  const materialized = await materializePlan(repo, plan, {
+    importBatchId,
+    nowIso: now(),
+    autoClassify: options.autoClassify !== false,
+    llmClassifier: options.llmClassifier ?? null,
+    ...(options.llmMinConfidence === undefined
+      ? {}
+      : { llmMinConfidence: options.llmMinConfidence }),
+  });
+
+  const transactions: Transaction[] = [];
+  for (const { tx, changed, isNew } of materialized) {
     transactions.push(tx);
-    if (!existing) {
+    if (isNew) {
       await repo.insertTransaction(tx);
       continue;
     }
@@ -291,39 +401,69 @@ export async function ingestDraftsWithRepository(
     }
   }
 
-  const seedHashes = new Set<string>();
-  for (const seed of seeds) {
-    seedHashes.add(seed.sourceHash);
-    for (const source of seed.mergedSources) {
-      seedHashes.add(source.sourceHash);
-    }
-  }
-
-  const seenInBatch = new Set<string>();
-  const actions: IngestDraftOutcome[] = [];
-  drafts.forEach((_, index) => {
-    const hash = hashes[index] as string;
-    const record = recordByHash.get(hash);
-    let action: IngestAction;
-    if (seedHashes.has(hash) || seenInBatch.has(hash)) {
-      action = "skipped_duplicate";
-    } else if (!record) {
-      action = "skipped_duplicate";
-    } else if (record.sourceHash !== hash) {
-      action = "merged_draft";
-    } else if (record.possibleDuplicateIds.length > 0) {
-      action = "flagged_pending_review";
-    } else {
-      action = "inserted";
-    }
-    seenInBatch.add(hash);
-    actions.push({
+  const actions: IngestDraftOutcome[] = drafts.map((_, index) => {
+    const hash = plan.hashes[index] as string;
+    const record = plan.recordByHash.get(hash);
+    return {
       index,
       sourceHash: hash,
-      action,
+      action: plan.actions[index] as IngestAction,
       transactionId: record ? record.id : null,
-    });
+    };
   });
 
-  return { stats: result.stats, transactions, actions };
+  return { stats: plan.stats, transactions, actions };
+}
+
+export interface PreviewOptions {
+  windowMinutes?: number;
+  autoClassify?: boolean;
+}
+
+/**
+ * 只读导入预览：与 ingestDraftsWithRepository 复用同一个 prepareIngestPlan / materializePlan，
+ * 但绝不调用任何写操作（insertTransaction / updateTransaction / insertImportBatch）。
+ */
+export async function previewIngestDraftsWithRepository(
+  repo: LedgerRepository,
+  drafts: IngestDraft[],
+  options: PreviewOptions = {},
+): Promise<IngestPreviewResult> {
+  if (drafts.length === 0) {
+    return { stats: { ...EMPTY_STATS }, items: [] };
+  }
+
+  const windowMinutes = options.windowMinutes ?? DEFAULT_WINDOW_MINUTES;
+  const plan = await prepareIngestPlan(repo, drafts, windowMinutes);
+  const materialized = await materializePlan(repo, plan, {
+    importBatchId: null,
+    nowIso: null,
+    autoClassify: options.autoClassify !== false,
+    llmClassifier: null,
+  });
+
+  const txById = new Map<string, Transaction>();
+  for (const { tx } of materialized) {
+    txById.set(tx.id, tx);
+  }
+
+  const items: IngestPreviewItem[] = drafts.map((draft, index) => {
+    const hash = plan.hashes[index] as string;
+    const record = plan.recordByHash.get(hash);
+    const isNew = record !== undefined && !plan.loaded.has(record.id);
+    const tx = record ? txById.get(record.id) ?? null : null;
+    return {
+      index,
+      sourceHash: hash,
+      action: plan.actions[index] as IngestAction,
+      matchedTransactionId: record && !isNew ? record.id : null,
+      enrichedFromMerchant: record ? record.enrichedFromMerchant : null,
+      finalMerchant: record ? record.merchant : draft.merchant,
+      suggestedCategoryId: tx ? tx.categoryId : null,
+      suggestedTxType: tx ? tx.txType : draft.txType,
+      possibleDuplicateIds: record ? [...record.possibleDuplicateIds] : [],
+    };
+  });
+
+  return { stats: plan.stats, items };
 }

@@ -1,4 +1,5 @@
 import type { SourceType, TxStatus, TxType } from "@ledger/core";
+import { endOfDayIso, parseLocalDate, startOfDayIso } from "./date-utils";
 import { getCurrentMonthRange } from "./format";
 import type {
   CreateRuleInput,
@@ -29,6 +30,10 @@ export interface TransactionsFilterState {
   txType: TxType | "";
   status: TxStatus | "";
   keyword: string;
+  /** 分类下钻时为 true：同时包含二级子分类（仅对真实分类生效） */
+  includeSubcategories?: boolean;
+  /** 分类下钻口径：排除 status = 'archived'（仅在未显式指定 status 时下发） */
+  excludeArchived?: boolean;
 }
 
 export const DEFAULT_TRANSACTIONS_FILTER: TransactionsFilterState = {
@@ -43,47 +48,6 @@ export const DEFAULT_TRANSACTIONS_FILTER: TransactionsFilterState = {
   keyword: "",
 };
 
-const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-interface LocalDateParts {
-  year: number;
-  month: number;
-  day: number;
-}
-
-/** 严格解析 YYYY-MM-DD；非法形态与不存在的日期（2026-02-31）一律回 null */
-function parseLocalDate(value: string): LocalDateParts | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const match = DATE_PATTERN.exec(value.trim());
-  if (match === null) {
-    return null;
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) {
-    return null;
-  }
-  const probe = new Date(year, month - 1, day);
-  if (
-    probe.getFullYear() !== year ||
-    probe.getMonth() !== month - 1 ||
-    probe.getDate() !== day
-  ) {
-    return null;
-  }
-  return { year, month, day };
-}
-
-function startOfDayIso(parts: LocalDateParts): string {
-  return new Date(parts.year, parts.month - 1, parts.day, 0, 0, 0, 0).toISOString();
-}
-
-function endOfDayIso(parts: LocalDateParts): string {
-  return new Date(parts.year, parts.month - 1, parts.day, 23, 59, 59, 999).toISOString();
-}
 
 /**
  * 把 UI 筛选状态转成 GET /api/transactions 的查询条件。
@@ -127,6 +91,10 @@ export function toTransactionQueryFilter(
     filter.uncategorizedOnly = true;
   } else if (category !== "") {
     filter.categoryId = category;
+    // 仅真实一级分类可带子分类；未分类 / 全部分类绝不下发该参数
+    if (state.includeSubcategories === true) {
+      filter.includeSubcategories = true;
+    }
   }
 
   const accountId = state.accountId.trim();
@@ -141,6 +109,9 @@ export function toTransactionQueryFilter(
   }
   if (state.status !== "") {
     filter.status = state.status;
+  } else if (state.excludeArchived === true) {
+    // 未指定具体状态时才下发 excludeArchived，避免与 status 过滤互相矛盾
+    filter.excludeArchived = true;
   }
 
   const keyword = state.keyword.trim();

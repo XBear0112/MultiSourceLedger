@@ -6,6 +6,12 @@ import type {
   ClassificationMatch,
   ClassificationRule,
   RuleMatchMode,
+  AnalyticsGranularity,
+  AnalyticsReport,
+  ImportBatchRecord,
+  IngestDraft,
+  IngestPreviewResult,
+  ReconcileStats,
   SourceType,
   Transaction,
   TxDirection,
@@ -34,6 +40,10 @@ export interface TransactionQueryFilter {
   accountId?: string;
   sourceType?: SourceType;
   uncategorizedOnly?: boolean;
+  /** 分类筛选时同时包含二级子分类（未分类筛选下绝不可发送） */
+  includeSubcategories?: boolean;
+  /** 排除 status = 'archived'（与圆环图金额口径保持一致） */
+  excludeArchived?: boolean;
   keyword?: string;
   limit?: number;
   offset?: number;
@@ -75,6 +85,8 @@ export function buildTransactionQueryString(filter: TransactionQueryFilter = {})
   append("accountId", filter.accountId);
   append("sourceType", filter.sourceType);
   append("uncategorizedOnly", filter.uncategorizedOnly);
+  append("includeSubcategories", filter.includeSubcategories);
+  append("excludeArchived", filter.excludeArchived);
   append("keyword", filter.keyword);
   append("limit", filter.limit);
   append("offset", filter.offset);
@@ -299,6 +311,25 @@ export interface ApiClient {
   deleteRule(id: string): Promise<OkResponse>;
   applyRules(ruleId?: string): Promise<ApplyRulesResponse>;
   suggestCategory(input: SuggestCategoryInput): Promise<SuggestCategoryResponse>;
+
+  getAnalytics(params: {
+    from: string;
+    to: string;
+    granularity?: AnalyticsGranularity;
+    tzOffsetMinutes?: number;
+  }): Promise<AnalyticsReport>;
+  previewIngestBatch(drafts: IngestDraft[]): Promise<IngestPreviewResult>;
+  ingestBatch(input: {
+    drafts: IngestDraft[];
+    sourceType?: SourceType;
+    filename?: string;
+  }): Promise<{ ok: true; batchId: string; stats: ReconcileStats; transactions: Transaction[] }>;
+  listImportBatches(limit?: number): Promise<ImportBatchRecord[]>;
+  downloadExport(params: {
+    format: "json" | "csv";
+    from?: string;
+    to?: string;
+  }): Promise<{ blob: Blob; filename: string }>;
 }
 
 /** 这两个端点的 401 属于正常业务流（未登录 / 口令错误），不得触发 onUnauthorized */
@@ -322,6 +353,39 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const fetchImpl: typeof fetch =
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
 
+  /**
+   * 内部共用：网络错误 → ApiError(…, 0)；非 2xx → 触发 401 回调（遵守静默白名单）并抛出带服务端文案的 ApiError。
+   * request() 与 downloadExport() 复用同一份逻辑，杜绝两处错误处理漂移。
+   */
+  async function fetchChecked(path: string, init: RequestInit): Promise<Response> {
+    let response: Response;
+    try {
+      response = await fetchImpl(`${baseUrl}${path}`, init);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new ApiError(`网络请求失败：${detail}`, 0);
+    }
+
+    if (response.ok) {
+      return response;
+    }
+
+    if (response.status === 401 && !SILENT_UNAUTHORIZED_PATHS.has(path)) {
+      options.onUnauthorized?.();
+    }
+    let message = `请求失败（HTTP ${response.status}）`;
+    try {
+      const text = await response.text();
+      if (text.trim() !== "") {
+        const parsed: unknown = JSON.parse(text);
+        message = readErrorMessage(parsed) ?? message;
+      }
+    } catch {
+      /* 非 JSON 错误体：沿用默认文案 */
+    }
+    throw new ApiError(message, response.status);
+  }
+
   async function request<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
     const headers: Record<string, string> = { Accept: "application/json" };
     const requestInit: RequestInit = {
@@ -334,13 +398,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       requestInit.body = JSON.stringify(init.body);
     }
 
-    let response: Response;
-    try {
-      response = await fetchImpl(`${baseUrl}${path}`, requestInit);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new ApiError(`网络请求失败：${detail}`, 0);
-    }
+    const response = await fetchChecked(path, requestInit);
 
     let text = "";
     try {
@@ -356,16 +414,6 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       } catch {
         payload = null;
       }
-    }
-
-    if (!response.ok) {
-      if (response.status === 401 && !SILENT_UNAUTHORIZED_PATHS.has(path)) {
-        options.onUnauthorized?.();
-      }
-      throw new ApiError(
-        readErrorMessage(payload) ?? `请求失败（HTTP ${response.status}）`,
-        response.status,
-      );
     }
 
     if (payload === null) {
@@ -482,5 +530,71 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       }),
     suggestCategory: (input: SuggestCategoryInput) =>
       request<SuggestCategoryResponse>("/api/classify/suggest", { method: "POST", body: input }),
+
+    // ---- M3 分析 / 入账 / 导出
+    getAnalytics: async (params) => {
+      const query = new URLSearchParams();
+      query.set("from", params.from);
+      query.set("to", params.to);
+      if (params.granularity !== undefined) {
+        query.set("granularity", params.granularity);
+      }
+      if (params.tzOffsetMinutes !== undefined && Number.isFinite(params.tzOffsetMinutes)) {
+        query.set("tzOffsetMinutes", String(Math.trunc(params.tzOffsetMinutes)));
+      }
+      const res = await request<{ ok: true; report: AnalyticsReport }>(
+        `/api/analytics?${query.toString()}`,
+      );
+      return res.report;
+    },
+    previewIngestBatch: async (drafts) => {
+      const res = await request<{ ok: true } & IngestPreviewResult>("/api/ingest/preview", {
+        method: "POST",
+        body: { drafts },
+      });
+      return { stats: res.stats, items: res.items };
+    },
+    ingestBatch: (input) =>
+      request<{ ok: true; batchId: string; stats: ReconcileStats; transactions: Transaction[] }>(
+        "/api/ingest/batch",
+        { method: "POST", body: input },
+      ),
+    listImportBatches: async (limit) => {
+      const query = limit === undefined ? "" : `?limit=${encodeURIComponent(String(limit))}`;
+      const res = await request<{ ok: true; items: ImportBatchRecord[] }>(
+        `/api/import-batches${query}`,
+      );
+      return res.items;
+    },
+    downloadExport: async (params) => {
+      const query = new URLSearchParams();
+      query.set("format", params.format);
+      if (params.from !== undefined && params.from !== "") {
+        query.set("from", params.from);
+      }
+      if (params.to !== undefined && params.to !== "") {
+        query.set("to", params.to);
+      }
+      const path = `/api/export?${query.toString()}`;
+
+      const response = await fetchChecked(path, {
+        method: "GET",
+        credentials: "same-origin",
+      });
+
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") ?? "";
+      const match = /filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?/i.exec(disposition);
+      const fallback = params.format === "csv" ? "ledger-transactions.csv" : "ledger-backup.json";
+      let filename = fallback;
+      if (match !== null && match[1] !== undefined && match[1].trim() !== "") {
+        try {
+          filename = decodeURIComponent(match[1].trim());
+        } catch {
+          filename = match[1].trim();
+        }
+      }
+      return { blob, filename };
+    },
   };
 }

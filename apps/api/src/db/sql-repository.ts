@@ -198,6 +198,14 @@ function buildWhere(filter: TransactionFilter): { clause: string; params: unknow
     conditions.push("category_id = ?");
     params.push(filter.categoryId);
   }
+  if (filter.categoryIds !== undefined) {
+    if (filter.categoryIds.length === 0) {
+      conditions.push("1 = 0");
+    } else {
+      conditions.push(`category_id IN (${filter.categoryIds.map(() => "?").join(", ")})`);
+      params.push(...filter.categoryIds);
+    }
+  }
   if (filter.accountId) {
     conditions.push("account_id = ?");
     params.push(filter.accountId);
@@ -205,6 +213,9 @@ function buildWhere(filter: TransactionFilter): { clause: string; params: unknow
   if (filter.sourceType) {
     conditions.push("source_type = ?");
     params.push(filter.sourceType);
+  }
+  if (filter.excludeArchived === true && !filter.status) {
+    conditions.push("status != 'archived'");
   }
   if (filter.uncategorizedOnly === true) {
     conditions.push("category_id IS NULL");
@@ -306,6 +317,35 @@ export class SqlLedgerRepository implements LedgerRepository {
       [...params, limit, offset],
     );
     return rows.map(mapTransaction);
+  }
+
+  /** 全量导出：不设 LIMIT，排序与 listTransactions 完全一致（julianday 跨时区安全）。 */
+  async listAllTransactions(
+    filter: Omit<TransactionFilter, "limit" | "offset"> = {},
+  ): Promise<Transaction[]> {
+    const { clause, params } = buildWhere(filter);
+    const rows = await this.executor.all<Row>(
+      `SELECT * FROM transactions${clause} ORDER BY julianday(occurred_at) DESC, created_at DESC`,
+      params,
+    );
+    return rows.map(mapTransaction);
+  }
+
+  async listImportBatches(limit = 50): Promise<ImportBatchRecord[]> {
+    const rows = await this.executor.all<Row>(
+      "SELECT * FROM import_batches ORDER BY created_at DESC LIMIT ?",
+      [limit],
+    );
+    return rows.map((row) => ({
+      id: asString(row.id),
+      sourceType: asString(row.source_type) as ImportBatchRecord["sourceType"],
+      filename: asString(row.filename),
+      totalCount: asNumber(row.total_count, 0),
+      insertedCount: asNumber(row.inserted_count, 0),
+      skippedCount: asNumber(row.skipped_count, 0),
+      mergedCount: asNumber(row.merged_count, 0),
+      createdAt: asString(row.created_at),
+    }));
   }
 
   async countTransactions(filter: TransactionFilter): Promise<number> {

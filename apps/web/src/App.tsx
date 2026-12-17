@@ -6,7 +6,7 @@ import {
   type ApiClient,
   type CreateTransactionResponse,
 } from "./lib/api";
-import { getCurrentMonthRange } from "./lib/format";
+import { UNCATEGORIZED_TOKEN, type TransactionsFilterState } from "./lib/transactions-filter";
 import {
   applyTheme,
   nextThemePreference,
@@ -30,8 +30,6 @@ interface SharedData {
   pendingCount: number;
   confirmedUncategorizedCount: number;
   uncategorizedCount: number;
-  monthTotal: number;
-  monthTransactions: Transaction[];
   recentTransactions: Transaction[];
 }
 
@@ -41,8 +39,6 @@ const EMPTY_SHARED: SharedData = {
   pendingCount: 0,
   confirmedUncategorizedCount: 0,
   uncategorizedCount: 0,
-  monthTotal: 0,
-  monthTransactions: [],
   recentTransactions: [],
 };
 
@@ -70,6 +66,21 @@ export function App() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [overviewEditing, setOverviewEditing] = useState<Transaction | null>(null);
+  const [drillDown, setDrillDown] = useState<{
+    token: number;
+    filter: Partial<TransactionsFilterState>;
+  } | null>(null);
+
+  /**
+   * 使用者主动导航（侧栏 / 底栏 / 「查看全部流水」）：切到流水明细时必须清掉上一次的下钻筛选，
+   * 否则重新挂载的 TransactionsPage 会再次套用早先的分类条件。
+   */
+  const navigateTab = useCallback((tab: NavTab) => {
+    if (tab === "transactions") {
+      setDrillDown(null);
+    }
+    setActiveTab(tab);
+  }, []);
   /** 上次发起拉取的时间戳：用于 PWA 切回前景时的节流判断 */
   const lastFetchAtRef = useRef(0);
   const prevTabRef = useRef<NavTab>("overview");
@@ -135,7 +146,6 @@ export function App() {
     let cancelled = false;
     setDataLoading(true);
     lastFetchAtRef.current = Date.now();
-    const range = getCurrentMonthRange();
 
     (async () => {
       try {
@@ -145,7 +155,6 @@ export function App() {
           pending,
           confirmedUncategorized,
           uncategorized,
-          month,
           recent,
         ] = await Promise.all([
           api.listCategories(),
@@ -155,7 +164,6 @@ export function App() {
           // 与 pending 互不相交：已确认且未分类
           api.listTransactions({ status: "confirmed", uncategorizedOnly: true, limit: 1 }),
           api.listTransactions({ uncategorizedOnly: true, limit: 1 }),
-          api.listTransactions({ from: range.from, to: range.to, limit: 200 }),
           api.listTransactions({ limit: 20 }),
         ]);
         if (cancelled) {
@@ -167,8 +175,6 @@ export function App() {
           pendingCount: pending.total,
           confirmedUncategorizedCount: confirmedUncategorized.total,
           uncategorizedCount: uncategorized.total,
-          monthTotal: month.total,
-          monthTransactions: month.items,
           recentTransactions: recent.items,
         });
         setDataError(null);
@@ -324,7 +330,6 @@ export function App() {
 
   // 精确联集：待确认 + 已确认未分类（两集合互不相交，无双重计数）
   const inboxTotal = shared.pendingCount + shared.confirmedUncategorizedCount;
-  const monthRange = getCurrentMonthRange();
 
   return (
     <div className="min-h-dvh flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950">
@@ -339,7 +344,7 @@ export function App() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => navigateTab(tab.id)}
               className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition ${
                 activeTab === tab.id
                   ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
@@ -414,20 +419,35 @@ export function App() {
 
         {activeTab === "overview" && (
           <OverviewPage
-            monthLabel={monthRange.label}
-            monthTransactions={shared.monthTransactions}
+            api={api}
+            refreshKey={refreshKey}
             recentTransactions={shared.recentTransactions}
             categories={shared.categories}
             accounts={shared.accounts}
             pendingCount={shared.pendingCount}
             uncategorizedCount={shared.uncategorizedCount}
             inboxTotal={inboxTotal}
-            monthTotal={shared.monthTotal}
-            loading={dataLoading}
-            onNavigate={setActiveTab}
+            onNavigate={navigateTab}
             onQuickAdd={() => setQuickAddOpen(true)}
             onRefresh={onDataChanged}
             onSelectTransaction={(tx) => setOverviewEditing(tx)}
+            onDrillDown={(payload) => {
+              setDrillDown({
+                token: Date.now(),
+                filter: {
+                  datePreset: "custom",
+                  customFrom: payload.customFrom,
+                  customTo: payload.customTo,
+                  categoryFilter:
+                    payload.categoryId === null ? UNCATEGORIZED_TOKEN : payload.categoryId,
+                  includeSubcategories: payload.categoryId !== null,
+                  // 与圆环图金额口径 100% 一致：圆环不含 archived，明细也不含
+                  excludeArchived: true,
+                  txType: "expense",
+                },
+              });
+              setActiveTab("transactions");
+            }}
           />
         )}
 
@@ -437,6 +457,7 @@ export function App() {
             categories={shared.categories}
             accounts={shared.accounts}
             refreshKey={refreshKey}
+            drillDownFilter={drillDown}
             onDataChanged={onDataChanged}
             showToast={showToast}
           />
@@ -452,7 +473,7 @@ export function App() {
             refreshKey={refreshKey}
             onDataChanged={onDataChanged}
             showToast={showToast}
-            onNavigateTransactions={() => setActiveTab("transactions")}
+            onNavigateTransactions={() => navigateTab("transactions")}
           />
         )}
 
@@ -464,6 +485,7 @@ export function App() {
             themePref={themePref}
             onThemeChange={handleThemeChange}
             onLogout={() => void handleLogout()}
+            onNavigate={navigateTab}
           />
         )}
       </main>
@@ -485,7 +507,7 @@ export function App() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => navigateTab(tab.id)}
               className={`relative py-3 text-xs font-medium ${
                 activeTab === tab.id
                   ? "text-emerald-600 dark:text-emerald-400"

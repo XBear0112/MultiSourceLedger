@@ -18,6 +18,8 @@ export interface TransactionFilter {
   status?: TxStatus;
   txType?: TxType;
   categoryId?: string;
+  /** 按多个分类 ID 过滤（参数化 IN (...)；空数组视为无结果） */
+  categoryIds?: string[];
   accountId?: string;
   keyword?: string;
   /** 按来源类型筛选（source_type = ?） */
@@ -27,6 +29,8 @@ export interface TransactionFilter {
    * 若未显式指定 status，同时排除 status != 'archived'。
    */
   uncategorizedOnly?: boolean;
+  /** 显式排除 status = 'archived'（仅在未显式指定 status 时生效） */
+  excludeArchived?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -115,6 +119,12 @@ export interface LedgerRepository {
 
   /** 手动合并后把被归档流水的来源指纹改指向主交易，保证重汇时幂等命中主交易 */
   reassignSourceHashes?(fromTransactionId: string, toTransactionId: string): Promise<void>;
+
+  /** 全量导出用：忽略 limit/offset 的完整流水列表（未实现的适配器可省略） */
+  listAllTransactions?(filter?: Omit<TransactionFilter, "limit" | "offset">): Promise<Transaction[]>;
+
+  /** 导入批次历史（按 created_at DESC） */
+  listImportBatches?(limit?: number): Promise<ImportBatchRecord[]>;
 
   /** 永久删除单笔流水并同步释放来源指纹（未实现的适配器可省略） */
   deleteTransaction?(id: string): Promise<boolean>;

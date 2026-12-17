@@ -12,3 +12,6 @@ export * from "./parsers/xlsx-utils.ts";
 export * from "./parsers/wechat-csv.ts";
 export * from "./parsers/alipay-csv.ts";
 export * from "./parsers/bank-csv.ts";
+export * from "./analytics/types.ts";
+export * from "./analytics/compute.ts";
+export * from "./analytics/export-csv.ts";

@@ -99,3 +99,12 @@
 - **修复**：在 `packages/core/src/ingestion/ocr-parser.ts` 中：① 将 `isKnownFieldLabel(next)` 守卫提前至 `isNoiseLine(next)` 之前；② 补齐 `訂订` 等 1-to-1 繁体映射并增强双栏银行卡与 20..36 位官方单号兜底；③ `extractAccountHint` 穿透 `支付宝` / `微信支付` 渠道值；④ 新增 `splitStrongLabelSegments` 在强实付标签前二次切分并增补 `赔/赔付/赔偿/免单` 干扰词。
 - **预防**：① 双栏 OCR 解析的「已知标签终止守卫」优先级必须恒高于「噪声跳过」；② 扩展繁简表严格维持 1-to-1 等长替换；③ 所有新增 OCR 版面回归测试必须完全脱敏并落在 `tests/core/ocr-parser.test.ts`（本次新增 4 项回归，共 38 项）。
 - **影响范围**：`packages/core/src/ingestion/ocr-parser.ts`、`tests/core/ocr-parser.test.ts`
+
+### [2026-12-17] 跨数据集残留的选中态/一次性筛选必须显式失效，且派生默认值不可用 Math.max(0, -1) 兜底
+
+- **状态**：已闭环
+- **现象**：M3-B 代码审查打回 2 处：① 在「本月」选中某日后切到「上月」，趋势图高亮错落到上月首日而非「最后一个有交易的桶」；② 圆环图下钻进入「流水明细」后切回总览、再手动点「流水明细」，早先的分类下钻条件被重复套用，且首次下钻挂载时先以默认筛选发一次全量请求、紧接着 effect 改筛选又发第二次。
+- **根因**：① 选中态以 bucket key 存储却用 Math.max(0, findIndex(...)) 兜底，findIndex 未命中返回 -1 被夹到 0，「未命中」与「命中首项」被混为一谈，切区间后旧 key 必然落在当前数据集之外；② 父层 drillDown 状态只设不清，组件重新挂载时 useEffect 无条件重放一次性筛选，而「挂载先用默认值请求、effect 再覆写」是受控派生的固有双请求模式。
+- **修复**：① 在 apps/web/src/lib/analytics-helpers.ts 抽出纯函数 resolveActiveTrendIndex(points, selectedBucket)（未命中回退「最后一个有交易的桶」），TrendChart 改为调用它；② apps/web/src/components/TransactionsPage.tsx 的 filter 改由 drillDownFilter 惰性初始化，并以 appliedTokenRef 记录已套用 token，effect 仅在 token 真正变化时覆写；③ apps/web/src/App.tsx 新增 navigateTab，侧栏／底栏／「查看全部流水」主动切到 transactions 时 setDrillDown(null)，仅圆环图下钻直接 setActiveTab。
+- **预防**：① 任何跨数据集存活的 key 型选中态必须显式区分「未命中」与「索引 0」，禁止用 Math.max(0, findIndex) 兜底；② 一次性／外部注入的筛选条件必须消费即失效——父层在用户主动导航时清除，组件以惰性初始化 + token 去重避免挂载双请求；③ 自动化防线：tests/web/analytics-helpers.test.ts 新增 resolveActiveTrendIndex 4 项回归（未选中／命中／切区间残留／全空桶），npm.cmd run check 全绿（299 tests）。
+- **影响范围**：apps/web/src/lib/analytics-helpers.ts、apps/web/src/components/charts/TrendChart.tsx、apps/web/src/components/TransactionsPage.tsx、apps/web/src/App.tsx、tests/web/analytics-helpers.test.ts

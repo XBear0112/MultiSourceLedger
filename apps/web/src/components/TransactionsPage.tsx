@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, SourceType, Transaction, TxStatus, TxType } from "@ledger/core";
 import type { ApiClient } from "../lib/api";
 import { SOURCE_TYPE_LABELS, TX_TYPE_LABELS, formatLocalDateTime, formatTxAmount } from "../lib/format";
@@ -40,6 +40,8 @@ export interface TransactionsPageProps {
   refreshKey: number;
   onDataChanged: () => void;
   showToast: (text: string) => void;
+  /** 一次性下钻筛选：token 递增即覆写当前筛选并回到第一页 */
+  drillDownFilter?: { token: number; filter: Partial<TransactionsFilterState> } | null;
 }
 
 /** M2-D 流水明细：多维筛选 + 分页 + 批量整理（改分类 / 内部转账 / 批量确认） */
@@ -48,10 +50,17 @@ export function TransactionsPage({
   categories,
   accounts,
   refreshKey,
+  drillDownFilter,
   onDataChanged,
   showToast,
 }: TransactionsPageProps) {
-  const [filter, setFilter] = useState<TransactionsFilterState>(DEFAULT_TRANSACTIONS_FILTER);
+  // 首次挂载即套用下钻筛选：避免「默认筛选请求一次 + effect 再请求一次」的双重拉取
+  const [filter, setFilter] = useState<TransactionsFilterState>(() =>
+    drillDownFilter
+      ? { ...DEFAULT_TRANSACTIONS_FILTER, ...drillDownFilter.filter }
+      : DEFAULT_TRANSACTIONS_FILTER,
+  );
+  const appliedTokenRef = useRef<number | null>(drillDownFilter?.token ?? null);
   const [keywordDraft, setKeywordDraft] = useState("");
   const [page, setPage] = useState(0);
   const [items, setItems] = useState<Transaction[]>([]);
@@ -66,6 +75,18 @@ export function TransactionsPage({
   const [batchCategoryId, setBatchCategoryId] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
   const [editing, setEditing] = useState<Transaction | null>(null);
+
+  useEffect(() => {
+    const token = drillDownFilter?.token ?? null;
+    // 挂载时已由初始状态套用；仅在 token 真正变化（已挂载期间的新下钻）时覆写
+    if (token === null || token === appliedTokenRef.current || !drillDownFilter) {
+      return;
+    }
+    appliedTokenRef.current = token;
+    setFilter({ ...DEFAULT_TRANSACTIONS_FILTER, ...drillDownFilter.filter });
+    setKeywordDraft("");
+    setPage(0);
+  }, [drillDownFilter]);
 
   const updateFilter = useCallback((patch: Partial<TransactionsFilterState>) => {
     setFilter((previous) => ({ ...previous, ...patch }));
@@ -227,11 +248,45 @@ export function TransactionsPage({
           </div>
         )}
 
+        {(filter.includeSubcategories === true ||
+          (filter.excludeArchived === true && filter.status === "")) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {filter.includeSubcategories === true && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 text-xs text-emerald-700 dark:text-emerald-300">
+                含二级子分类
+                <button
+                  type="button"
+                  aria-label="关闭含二级子分类"
+                  onClick={() => updateFilter({ includeSubcategories: false })}
+                  className="ml-1 text-emerald-700 dark:text-emerald-300 hover:opacity-70"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            {filter.excludeArchived === true && filter.status === "" && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1 text-xs text-amber-700 dark:text-amber-300">
+                不含已归档
+                <button
+                  type="button"
+                  aria-label="关闭不含已归档"
+                  onClick={() => updateFilter({ excludeArchived: false })}
+                  className="ml-1 text-amber-700 dark:text-amber-300 hover:opacity-70"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+          </div>
+        )}
+
         {advancedOpen && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             <select
               value={filter.categoryFilter}
-              onChange={(event) => updateFilter({ categoryFilter: event.target.value })}
+              onChange={(event) =>
+                updateFilter({ categoryFilter: event.target.value, includeSubcategories: false })
+              }
               className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
             >
               <option value="">全部分类</option>
@@ -284,7 +339,13 @@ export function TransactionsPage({
 
             <select
               value={filter.status}
-              onChange={(event) => updateFilter({ status: event.target.value as TxStatus | "" })}
+              onChange={(event) =>
+                updateFilter({
+                  status: event.target.value as TxStatus | "",
+                  // 手动选定具体状态时排除口径必须让位，避免 status 与 excludeArchived 冲突
+                  ...(event.target.value === "" ? {} : { excludeArchived: false }),
+                })
+              }
               className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm"
             >
               {STATUS_OPTIONS.map((option) => (

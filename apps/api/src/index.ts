@@ -28,6 +28,18 @@ import { createOpenAiCompatibleClassifier } from "./llm/openai-compatible.ts";
 import { createD1Executor } from "./db/d1-executor.ts";
 import { SqlLedgerRepository } from "./db/sql-repository.ts";
 import { constantTimeEqual, generateRandomToken, sha256Hex } from "./auth/crypto.ts";
+import { createAnalyticsRoutes } from "./routes/analytics.ts";
+import { createExportRoutes } from "./routes/export.ts";
+import { createIngestExtraRoutes } from "./routes/ingest-extra.ts";
+import {
+  ALLOWED_DIRECTIONS,
+  ALLOWED_SOURCE_TYPES,
+  ALLOWED_TX_TYPES,
+  collectCategoryIdsWithDescendants,
+  isPlainObject,
+  parseBooleanQuery,
+  validateBatchDrafts,
+} from "./routes/shared.ts";
 
 export interface Env {
   API_TOKEN?: string;
@@ -47,25 +59,6 @@ const ALLOWED_MATCH_MODES: ReadonlySet<string> = new Set<RuleMatchMode>([
 ]);
 const ALLOWED_CATEGORY_TX_TYPES: ReadonlySet<string> = new Set(["expense", "income"]);
 
-const ALLOWED_SOURCE_TYPES: ReadonlySet<string> = new Set<SourceType>([
-  "manual_web",
-  "ios_shortcut_manual",
-  "ios_shortcut_ocr",
-  "ios_shortcut_sms",
-  "wechat_csv",
-  "alipay_csv",
-  "bank_csv",
-  "bank_email",
-  "webhook_custom",
-]);
-
-const ALLOWED_DIRECTIONS: ReadonlySet<string> = new Set<TxDirection>(["out", "in"]);
-const ALLOWED_TX_TYPES: ReadonlySet<string> = new Set<TxType>([
-  "expense",
-  "income",
-  "transfer",
-  "refund",
-]);
 const ALLOWED_STATUSES: ReadonlySet<string> = new Set<TxStatus>([
   "confirmed",
   "pending_review",
@@ -77,7 +70,6 @@ const UNKNOWN_EDGE_VALUE = "unknown";
 
 const SESSION_COOKIE = "ledger_session";
 const SESSION_MAX_AGE_SECONDS = 2_592_000;
-const MAX_BATCH_DRAFTS = 500;
 
 export interface EdgeInfo {
   colo: string;
@@ -88,10 +80,6 @@ export interface ProbeEcho {
   probeId?: string;
   networkType?: string;
   clientSentAt?: string;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function readCookie(cookieHeader: string | undefined, name: string): string | null {
@@ -638,62 +626,11 @@ export function createApp(deps: AppDeps = {}) {
       return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
     }
 
-    const rawDrafts = parsedBody.drafts;
-    if (!Array.isArray(rawDrafts) || rawDrafts.length < 1 || rawDrafts.length > MAX_BATCH_DRAFTS) {
-      return c.json({ ok: false, error: `drafts must be an array of 1..${MAX_BATCH_DRAFTS} items` }, 400);
+    const validation = validateBatchDrafts(parsedBody);
+    if (!validation.ok) {
+      return c.json({ ok: false, error: validation.error }, 400);
     }
-
-    const drafts: IngestDraft[] = [];
-    for (let index = 0; index < rawDrafts.length; index += 1) {
-      const raw: unknown = rawDrafts[index];
-      if (!isPlainObject(raw)) {
-        return c.json({ ok: false, error: `drafts[${index}] must be an object` }, 400);
-      }
-      const draftSourceType = typeof raw.sourceType === "string" ? raw.sourceType : "";
-      if (!ALLOWED_SOURCE_TYPES.has(draftSourceType)) {
-        return c.json({ ok: false, error: `drafts[${index}].sourceType is invalid` }, 400);
-      }
-      const occurredAt = typeof raw.occurredAt === "string" ? raw.occurredAt.trim() : "";
-      if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
-        return c.json({ ok: false, error: `drafts[${index}].occurredAt must be a valid ISO-8601 timestamp` }, 400);
-      }
-      const amountCents = raw.amountCents;
-      if (typeof amountCents !== "number" || !Number.isSafeInteger(amountCents) || amountCents <= 0) {
-        return c.json({ ok: false, error: `drafts[${index}].amountCents must be a positive safe integer` }, 400);
-      }
-      const direction = typeof raw.direction === "string" ? raw.direction : "";
-      const txType = typeof raw.txType === "string" ? raw.txType : "";
-      if (!ALLOWED_DIRECTIONS.has(direction) || !ALLOWED_TX_TYPES.has(txType)) {
-        return c.json({ ok: false, error: `drafts[${index}] has an invalid direction or txType` }, 400);
-      }
-      if (typeof raw.merchant !== "string") {
-        return c.json({ ok: false, error: `drafts[${index}].merchant must be a string` }, 400);
-      }
-
-      drafts.push({
-        sourceType: draftSourceType as SourceType,
-        sourceRef: typeof raw.sourceRef === "string" ? raw.sourceRef : undefined,
-        occurredAt,
-        amountCents,
-        currency:
-          typeof raw.currency === "string" && raw.currency.trim()
-            ? raw.currency.trim().toUpperCase()
-            : "CNY",
-        direction: direction as TxDirection,
-        txType: txType as TxType,
-        merchant: raw.merchant,
-        accountHint: typeof raw.accountHint === "string" ? raw.accountHint : undefined,
-        categoryHint: typeof raw.categoryHint === "string" ? raw.categoryHint : undefined,
-        ...(typeof raw.accountId === "string" && raw.accountId.trim()
-          ? { accountId: raw.accountId.trim() }
-          : {}),
-        ...(typeof raw.categoryId === "string" && raw.categoryId.trim()
-          ? { categoryId: raw.categoryId.trim() }
-          : {}),
-        note: typeof raw.note === "string" ? raw.note : undefined,
-        rawPayload: typeof raw.rawPayload === "string" ? raw.rawPayload : undefined,
-      });
-    }
+    const drafts = validation.drafts;
 
     const batchSourceType =
       typeof parsedBody.sourceType === "string" && ALLOWED_SOURCE_TYPES.has(parsedBody.sourceType)
@@ -769,19 +706,15 @@ export function createApp(deps: AppDeps = {}) {
     if (sourceType !== undefined && !ALLOWED_SOURCE_TYPES.has(sourceType)) {
       return c.json({ ok: false, error: "Invalid sourceType filter" }, 400);
     }
-    let uncategorizedOnly: boolean | undefined;
-    if (query.uncategorizedOnly !== undefined) {
-      const raw = query.uncategorizedOnly;
-      if (raw === "true" || raw === "1") {
-        uncategorizedOnly = true;
-      } else if (raw === "false" || raw === "0") {
-        uncategorizedOnly = false;
-      } else {
-        return c.json(
-          { ok: false, error: "uncategorizedOnly must be 'true' | 'false' | '1' | '0'" },
-          400,
-        );
-      }
+    const uncategorizedOnlyParsed = parseBooleanQuery(query.uncategorizedOnly, "uncategorizedOnly");
+    if (!uncategorizedOnlyParsed.ok) {
+      return c.json({ ok: false, error: uncategorizedOnlyParsed.error }, 400);
+    }
+    const uncategorizedOnly = uncategorizedOnlyParsed.value;
+
+    const excludeArchivedParsed = parseBooleanQuery(query.excludeArchived, "excludeArchived");
+    if (!excludeArchivedParsed.ok) {
+      return c.json({ ok: false, error: excludeArchivedParsed.error }, 400);
     }
 
     let limit = 50;
@@ -802,16 +735,36 @@ export function createApp(deps: AppDeps = {}) {
       offset = parsed;
     }
 
+    const includeSubcategoriesParsed = parseBooleanQuery(
+      query.includeSubcategories,
+      "includeSubcategories",
+    );
+    if (!includeSubcategoriesParsed.ok) {
+      return c.json({ ok: false, error: includeSubcategoriesParsed.error }, 400);
+    }
+
+    let categoryIds: string[] | undefined;
+    if (includeSubcategoriesParsed.value === true && query.categoryId && repo.listCategories) {
+      categoryIds = collectCategoryIdsWithDescendants(
+        await repo.listCategories(),
+        query.categoryId,
+      );
+    }
+
     const filter = {
       from: query.from,
       to: query.to,
       status: status as TxStatus | undefined,
       txType: txType as TxType | undefined,
-      categoryId: query.categoryId,
+      categoryId: categoryIds ? undefined : query.categoryId,
+      ...(categoryIds ? { categoryIds } : {}),
       accountId: query.accountId,
       keyword: query.keyword,
       sourceType: sourceType as SourceType | undefined,
       ...(uncategorizedOnly === undefined ? {} : { uncategorizedOnly }),
+      ...(excludeArchivedParsed.value === undefined
+        ? {}
+        : { excludeArchived: excludeArchivedParsed.value }),
       limit,
       offset,
     };
@@ -2188,6 +2141,12 @@ export function createApp(deps: AppDeps = {}) {
       return null;
     }
   }
+
+  // ---------------------------------------------------------------- M3 子路由
+  const routeDeps = { resolveRepository, resolveSession, nowIso };
+  app.route("/", createAnalyticsRoutes(routeDeps));
+  app.route("/", createIngestExtraRoutes(routeDeps));
+  app.route("/", createExportRoutes(routeDeps));
 
   return app;
 }
