@@ -412,7 +412,7 @@ export function QuickAddDrawer({
             value={merchant}
             onChange={(event) => setMerchant(event.target.value)}
             placeholder="商户（选填，用于自动分类）"
-            className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-base md:text-sm outline-none focus:border-emerald-500"
           />
           <button
             type="button"
@@ -430,14 +430,14 @@ export function QuickAddDrawer({
               type="datetime-local"
               value={localDateTime}
               onChange={(event) => setLocalDateTime(event.target.value)}
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-sm outline-none focus:border-emerald-500"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-base md:text-sm outline-none focus:border-emerald-500"
             />
             <input
               type="text"
               value={note}
               onChange={(event) => setNote(event.target.value)}
               placeholder="备注（选填）"
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-sm outline-none focus:border-emerald-500"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-base md:text-sm outline-none focus:border-emerald-500"
             />
           </div>
         )}

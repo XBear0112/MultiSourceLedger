@@ -277,6 +277,12 @@ export interface ApiClientOptions {
   fetchImpl?: typeof fetch;
   /** 非登录类请求返回 401 时触发，供 App 切回登录页 */
   onUnauthorized?: () => void;
+  /**
+   * 真实连通态回调（iOS WebKit 的 navigator.onLine / online 事件常滞后数秒）：
+   * - 网络层失败（即将抛 ApiError status 0）→ false
+   * - 收到服务器响应且 ok 或 4xx（业务错，证明链路通）→ true；5xx 网关错不误判为健康在线
+   */
+  onNetworkStatusChange?: (online: boolean) => void;
   baseUrl?: string;
 }
 
@@ -364,8 +370,14 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     try {
       response = await fetchImpl(`${baseUrl}${path}`, init);
     } catch (error) {
+      options.onNetworkStatusChange?.(false);
       const detail = error instanceof Error ? error.message : String(error);
       throw new ApiError(`网络请求失败：${detail}`, 0);
+    }
+
+    // 拿到服务器响应即证明链路已通；5xx 属网关/上游故障，不误判为健康在线
+    if (response.ok || (response.status >= 400 && response.status < 500)) {
+      options.onNetworkStatusChange?.(true);
     }
 
     if (response.ok) {

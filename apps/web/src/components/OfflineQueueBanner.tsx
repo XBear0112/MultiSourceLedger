@@ -49,7 +49,7 @@ export function OfflineQueueBanner({
           </span>
           <button
             type="button"
-            disabled={flushing || !isOnline}
+            disabled={flushing}
             onClick={onRetryAll}
             className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
           >
@@ -97,7 +97,7 @@ export function OfflineQueueBanner({
                   <div className="mt-1.5 flex gap-2">
                     <button
                       type="button"
-                      disabled={flushing || !isOnline}
+                      disabled={flushing}
                       onClick={() => onRetryItem(item.id)}
                       className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] text-slate-700 dark:text-slate-200 disabled:opacity-50"
                     >

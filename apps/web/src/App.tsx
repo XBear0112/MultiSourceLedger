@@ -8,12 +8,14 @@ import {
   type CreateTransactionResponse,
 } from "./lib/api";
 import {
+  computeNextRetryDelayMs,
   enqueueQuickAdd,
   flushOfflineQueue,
   readOfflineQueue,
   removeQueuedItem,
   resetQueuedItemToPending,
   type EnqueueOutcome,
+  type FlushQueueResult,
   type QueuedQuickAddItem,
 } from "./lib/offline-queue";
 import { UNCATEGORIZED_TOKEN, type TransactionsFilterState } from "./lib/transactions-filter";
@@ -90,11 +92,31 @@ export function App() {
   const [queueFlushing, setQueueFlushing] = useState(false);
   /** 互斥锁：防止 online + visibilitychange + 手动点击并发重入 */
   const flushingRef = useRef(false);
-  const flushRef = useRef<() => Promise<void>>(async () => {});
+  const flushRef = useRef<() => Promise<FlushQueueResult | null>>(async () => null);
   const authStatusRef = useRef<AuthStatus>(authStatus);
   useEffect(() => {
     authStatusRef.current = authStatus;
   }, [authStatus]);
+  /** 真实连通态镜像：api 回调与事件处理器据此判断「是否刚从离线恢复」 */
+  const isOnlineRef = useRef<boolean>(isOnline);
+  useEffect(() => {
+    isOnlineRef.current = isOnline;
+  }, [isOnline]);
+  /** 退避计数：0 → 2s，1 → 5s，2 → 10s，≥3 → 15s；一旦同步成功或队列清空即归零 */
+  const retryAttemptRef = useRef(0);
+  const [retryTick, setRetryTick] = useState(0);
+  const onDataChangedRef = useRef<() => void>(() => {});
+
+  /**
+   * 唤醒前台退避重试定时器（从 2s 重新起跳）。
+   * 根因防线：定时器在后台到期时会静默退出且不再推进 retryTick，
+   * 此时 [authStatus, hasPendingItems, retryTick] 三者均不变 → useEffect 永不重跑 → 定时器永久停摆。
+   * 因此「回到前台 / online 事件 / 真实请求确认恢复在线」三处必须显式重新推进 retryTick。
+   */
+  const wakeRetryTimer = useCallback(() => {
+    retryAttemptRef.current = 0;
+    setRetryTick((tick) => tick + 1);
+  }, []);
 
   /**
    * 使用者主动导航（侧栏 / 底栏 / 「查看全部流水」）：切到流水明细时必须清掉上一次的下钻筛选，
@@ -115,6 +137,34 @@ export function App() {
       createApiClient({
         onUnauthorized: () => {
           setAuthStatus("unauthenticated");
+        },
+        /**
+         * iOS WebKit 的 navigator.onLine / online 事件常滞后或漏发：
+         * 用真实请求结果回灌连通态，恢复即补发队列 + 重拉总览。
+         */
+        onNetworkStatusChange: (online) => {
+          if (!online) {
+            if (isOnlineRef.current !== false) {
+              isOnlineRef.current = false;
+              setIsOnline(false);
+            }
+            return;
+          }
+          if (isOnlineRef.current) {
+            return;
+          }
+          isOnlineRef.current = true;
+          setIsOnline(true);
+          setDataError(null);
+          retryAttemptRef.current = 0;
+          if (authStatusRef.current === "ready") {
+            void flushRef.current();
+            onDataChangedRef.current();
+            // 定时器可能已在后台静默到期：恢复在线且仍有待同步项时必须重新起跳退避
+            if (readOfflineQueue().some((item) => item.state === "pending")) {
+              wakeRetryTimer();
+            }
+          }
         },
       }),
     [],
@@ -228,6 +278,10 @@ export function App() {
     setRefreshKey((key) => key + 1);
   }, []);
 
+  useEffect(() => {
+    onDataChangedRef.current = onDataChanged;
+  }, [onDataChanged]);
+
   /** 切回「报表总览」分页时自动重拉，避免停留在旧缓存 */
   useEffect(() => {
     if (authStatus !== "ready") {
@@ -241,27 +295,50 @@ export function App() {
   }, [activeTab, authStatus, onDataChanged]);
 
   /**
-   * PWA 切回前景自动重拉：iPhone 敲背截屏上传后切回 App 即刻同步最新账单与收件匣数字。
-   * 距上次拉取不足 3 秒则跳过，避免与刚结束的写入互相叠加。
+   * 回到前台 / 窗口聚焦 / bfcache 恢复时统一校对：
+   * - navigator.onLine 为 false → 立刻标记离线（iOS 常漏发 offline 事件）；
+   * - 否则补发 pending 队列，并在「距上次拉取 ≥ 3 秒」或「刚从离线恢复」时重拉总览。
    */
   useEffect(() => {
     if (authStatus !== "ready" || typeof document === "undefined") {
       return;
     }
-    const handleVisibilityChange = () => {
-      if (document.visibilityState !== "visible") {
+    const handleResume = () => {
+      if (document.visibilityState === "hidden") {
         return;
       }
-      if (Date.now() - lastFetchAtRef.current < 3000) {
+      const online = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+      if (!online) {
+        if (isOnlineRef.current !== false) {
+          isOnlineRef.current = false;
+          setIsOnline(false);
+        }
         return;
       }
-      onDataChanged();
+      const wasOffline = !isOnlineRef.current;
+      if (wasOffline) {
+        isOnlineRef.current = true;
+        setIsOnline(true);
+        retryAttemptRef.current = 0;
+      }
+      if (readOfflineQueue().some((item) => item.state === "pending")) {
+        void flushRef.current();
+        // 首击可能因网卡/代理刚建链尚未就绪而失败：回到前台必须重新起跳退避，绝不永久停摆
+        wakeRetryTimer();
+      }
+      if (wasOffline || Date.now() - lastFetchAtRef.current >= 3000) {
+        onDataChangedRef.current();
+      }
     };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("focus", handleResume);
+    window.addEventListener("pageshow", handleResume);
     return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("focus", handleResume);
+      window.removeEventListener("pageshow", handleResume);
     };
-  }, [authStatus, onDataChanged]);
+  }, [authStatus]);
 
   /** 共用通知回调：合并 / 确认 / 建规则回溯 / 批量更新统一即时提示 */
   const showToast = useCallback((text: string) => {
@@ -281,12 +358,21 @@ export function App() {
       return;
     }
     const handleOnline = () => {
+      isOnlineRef.current = true;
       setIsOnline(true);
+      retryAttemptRef.current = 0;
       if (authStatusRef.current === "ready") {
         void flushRef.current();
+        // 即使队列为空也重拉一次：清掉断网期间残留的报错提示
+        onDataChangedRef.current();
+        // 定时器可能已在后台静默到期：联网瞬间必须重新起跳退避
+        wakeRetryTimer();
       }
     };
-    const handleOffline = () => setIsOnline(false);
+    const handleOffline = () => {
+      isOnlineRef.current = false;
+      setIsOnline(false);
+    };
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
     return () => {
@@ -295,15 +381,19 @@ export function App() {
     };
   }, []);
 
-  /** 串行同步离线队列：只处理 pending 条目，任何一条成功后立即刷新总览 */
-  const flushQueue = useCallback(async () => {
+  /**
+   * 串行同步离线队列：只处理 pending 条目，任何一条成功后立即刷新总览。
+   * 返回 FlushQueueResult | null 供调用方判断 syncedCount / authRequired；
+   * flushingRef 互斥锁保证 online + visibilitychange + 手动点击并发时不重入。
+   */
+  const flushQueue = useCallback(async (): Promise<FlushQueueResult | null> => {
     if (flushingRef.current || authStatusRef.current !== "ready") {
-      return;
+      return null;
     }
     const current = readOfflineQueue();
     if (!current.some((item) => item.state === "pending")) {
       setOfflineQueue(current);
-      return;
+      return null;
     }
     flushingRef.current = true;
     setQueueFlushing(true);
@@ -314,11 +404,35 @@ export function App() {
         showToast(`已自动同步 ${result.syncedCount} 笔离线记账`);
         onDataChanged();
       }
+      return result;
     } finally {
       flushingRef.current = false;
       setQueueFlushing(false);
     }
   }, [api, onDataChanged, showToast]);
+
+  /**
+   * 总览页手动「刷新」：先补发离线队列（不被滞后的 isOnline 拦截），再重拉总览。
+   * flushQueue 内部已因 syncedCount > 0 触发过一次 onDataChanged 时不再重复双刷。
+   */
+  const handleManualRefresh = useCallback(async () => {
+    if (authStatusRef.current === "ready") {
+      const hasPending = readOfflineQueue().some((item) => item.state === "pending");
+      if (hasPending) {
+        const result = await flushRef.current();
+        if (result !== null && result.syncedCount > 0) {
+          return;
+        }
+      } else if (typeof navigator !== "undefined") {
+        const online = navigator.onLine !== false;
+        if (isOnlineRef.current !== online) {
+          isOnlineRef.current = online;
+          setIsOnline(online);
+        }
+      }
+    }
+    onDataChanged();
+  }, [onDataChanged]);
 
   useEffect(() => {
     flushRef.current = flushQueue;
@@ -331,28 +445,40 @@ export function App() {
     }
   }, [authStatus, isOnline, flushQueue]);
 
-  /** 切回前景且在线有 pending 项 → 自动同步 */
+  const hasPendingItems = useMemo(
+    () => offlineQueue.some((item) => item.state === "pending"),
+    [offlineQueue],
+  );
+
+  /**
+   * 前台轻量退避重试：仅在「已登录且队列仍有 pending」时存在定时器。
+   * 队列清空 / 退登 / 切后台立即清除（零后台耗电），恢复网络瞬间网卡未就绪的首击失败由它兜底。
+   */
   useEffect(() => {
-    if (authStatus !== "ready" || typeof document === "undefined") {
+    if (authStatus !== "ready" || !hasPendingItems || typeof document === "undefined") {
       return;
     }
-    const handleVisible = () => {
+    const delay = computeNextRetryDelayMs(retryAttemptRef.current);
+    const timer = window.setTimeout(() => {
+      // 切后台不补发、也不排下一次：避免遗留常驻轮询。
+      // 唤醒责任由 wakeRetryTimer（handleResume / handleOnline / onNetworkStatusChange）承担。
       if (document.visibilityState !== "visible") {
         return;
       }
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        return;
-      }
-      if (!readOfflineQueue().some((item) => item.state === "pending")) {
-        return;
-      }
-      void flushRef.current();
-    };
-    document.addEventListener("visibilitychange", handleVisible);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisible);
-    };
-  }, [authStatus]);
+      void (async () => {
+        const result = await flushRef.current();
+        const stillPending = readOfflineQueue().some((item) => item.state === "pending");
+        if (!stillPending || (result?.syncedCount ?? 0) > 0) {
+          retryAttemptRef.current = 0;
+        }
+        if (stillPending && !(result?.authRequired ?? false)) {
+          retryAttemptRef.current += 1;
+          setRetryTick((tick) => tick + 1);
+        }
+      })();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [authStatus, hasPendingItems, retryTick]);
 
   const handleEnqueueOffline = useCallback(
     (
@@ -567,7 +693,7 @@ export function App() {
             inboxTotal={inboxTotal}
             onNavigate={navigateTab}
             onQuickAdd={() => setQuickAddOpen(true)}
-            onRefresh={onDataChanged}
+            onRefresh={() => void handleManualRefresh()}
             onSelectTransaction={(tx) => setOverviewEditing(tx)}
             onDrillDown={(payload) => {
               setDrillDown({

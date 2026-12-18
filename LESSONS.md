@@ -127,3 +127,13 @@
 - **预防**：① 任何金额展示必须显式确认单位，入参「元」一律先 `parseAmountToCents` 再 `formatCents`，禁止把原始入参直接喂给 `formatCents`；② 任何跨 `await` 的「读—改—写」持久化都必须重新读取最新状态后做**单条**增量变更，禁止整表写回旧快照；③ 自动化防线：`tests/web/offline-queue.test.ts` 新增 `formatQueuedAmount`（`100`/`35.5`/`"18.5"`/`"invalid"`）与两条并发回归（await 期间入队不丢账、await 期间删除不复活），`npm.cmd run check` 全绿（434 tests）。
 - **影响范围**：apps/web/src/lib/offline-queue.ts、apps/web/src/components/OfflineQueueBanner.tsx、apps/web/src/components/QuickAddDrawer.tsx、apps/web/src/App.tsx、tests/web/offline-queue.test.ts、离线队列、金额展示
 
+### [2026-12-18] iOS 桌面 PWA 表单字号须 ≥ 16px 防自动放大，且离线同步不可仅依赖浏览器 `online/offline` 事件或无唤醒机制的后台静默定时器
+
+- **状态**：已闭环
+- **现象**：iPhone Safari「添加到主屏幕」真机实测暴露 3 类问题：① 聚焦快记商户输入框（`text-sm` = 14px）时页面强制放大且收起键盘后不缩回；② 开关飞行模式时离线状态滞后、恢复网络未自动刷新；③ 手动点「刷新」只清掉错误条而未同步离线队列，且后台到期静默退出的退避定时器回到前台后永久停摆。
+- **根因**：① iOS WebKit 对 `font-size < 16px` 的表单控件强制缩放视口且失焦不还原；② iOS 独立 PWA 经控制中心切换飞行模式常延迟或漏发 `online`/`offline` 事件，而前端未将真实 API 连通结果回灌 `isOnline`，手动「刷新」也未联动 `flushQueue`；③ 退避 `useEffect` 依赖 `[authStatus, hasPendingItems, retryTick]`，后台到期 `return` 不推进 `retryTick`，回前台若不显式唤醒，三依赖均无变化导致定时器永久死亡。
+- **修复**：① 在 `apps/web/src/index.css:22-34` 新增移动端（`< 768px`）`@layer` 外 `input, textarea, select { font-size: 16px }` 与 `overflow-x: clip`，并将 `QuickAddDrawer.tsx` 输入框改为 `text-base md:text-sm`；② `apps/web/src/lib/api.ts:285,373,380` 增加 `onNetworkStatusChange` 回调，将真实请求通断回灌 `App.tsx`；③ `App.tsx` 打通 `handleManualRefresh`（先 flush 再重拉）、`visibilitychange`/`focus`/`pageshow` 统一 `handleResume`、`OfflineQueueBanner.tsx` 解除 `!isOnline` 对重试按钮的锁死，并新增 `wakeRetryTimer` 在回前台／`online`／真实请求恢复在线三处显式重新起跳 2s→5s→10s→15s 前台退避。
+- **预防**：① 移动端所有输入控件必须保证计算字号 `≥ 16px`（禁止用 `user-scalable=no` 破坏无障碍）；② 离线感知必须「浏览器事件 + 真实请求结果 + 前台恢复校对 + 手动刷新联动」四重兜底，不可单押 `navigator.onLine`；③ 任何切后台静默退出的重试定时器，必须在恢复前台与恢复联网路径显式递增 tick 重新唤醒；④ 自动化防线：`tests/web/offline-queue.test.ts` 新增 `computeNextRetryDelayMs`、`onNetworkStatusChange` 及 CSS/HTML 防放大静态断言（440 tests 全绿）。
+- **影响范围**：apps/web/src/index.css、apps/web/src/components/QuickAddDrawer.tsx、apps/web/src/components/OfflineQueueBanner.tsx、apps/web/src/lib/api.ts、apps/web/src/lib/offline-queue.ts、apps/web/src/App.tsx、tests/web/offline-queue.test.ts、iOS PWA
+
+

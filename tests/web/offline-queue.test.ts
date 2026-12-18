@@ -1,7 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ApiError, type CreateTransactionInput, type CreateTransactionResponse } from "../../apps/web/src/lib/api.ts";
 import {
+  ApiError,
+  createApiClient,
+  type CreateTransactionInput,
+  type CreateTransactionResponse,
+} from "../../apps/web/src/lib/api.ts";
+import {
+  OFFLINE_RETRY_DELAYS_MS,
+  computeNextRetryDelayMs,
   formatQueuedAmount,
   MAX_OFFLINE_QUEUE_ITEMS,
   OFFLINE_QUEUE_STORAGE_KEY,
@@ -398,5 +405,78 @@ describe("flushOfflineQueue 并发安全（跨 await 不得用陈旧快照覆盖
 
     expect(readOfflineQueue(storage).some((item) => item.id === "iA")).toBe(false);
     expect(result.queue.some((item) => item.id === "iA")).toBe(false);
+  });
+});
+
+describe("computeNextRetryDelayMs 前台轻量退避", () => {
+  it("确定性阶梯 2s → 5s → 10s → 15s 并封顶", () => {
+    expect(OFFLINE_RETRY_DELAYS_MS).toEqual([2000, 5000, 10000, 15000]);
+    expect(computeNextRetryDelayMs(-1)).toBe(2000);
+    expect(computeNextRetryDelayMs(0)).toBe(2000);
+    expect(computeNextRetryDelayMs(1)).toBe(5000);
+    expect(computeNextRetryDelayMs(2)).toBe(10000);
+    expect(computeNextRetryDelayMs(3)).toBe(15000);
+    expect(computeNextRetryDelayMs(10)).toBe(15000);
+    expect(computeNextRetryDelayMs(Number.NaN)).toBe(2000);
+    expect(computeNextRetryDelayMs(Number.POSITIVE_INFINITY)).toBe(2000);
+  });
+
+  it("返回值恒为正整数毫秒", () => {
+    for (const index of [-5, -1, 0, 1, 2, 3, 4, 99]) {
+      const delay = computeNextRetryDelayMs(index);
+      expect(Number.isInteger(delay)).toBe(true);
+      expect(delay).toBeGreaterThan(0);
+      expect(delay).toBeLessThanOrEqual(15000);
+    }
+  });
+});
+
+describe("createApiClient onNetworkStatusChange 真实连通态", () => {
+  it("网络异常报 false → 恢复 200 报 true → 503 不误报在线", async () => {
+    const events: boolean[] = [];
+    let mode: "throw" | "ok" | "503" = "throw";
+    const fetchImpl = (async (): Promise<Response> => {
+      if (mode === "throw") {
+        throw new TypeError("Failed to fetch");
+      }
+      if (mode === "503") {
+        return new Response(JSON.stringify({ error: "上游网关不可用" }), { status: 503 });
+      }
+      return new Response(JSON.stringify({ ok: true, items: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const client = createApiClient({
+      fetchImpl,
+      onNetworkStatusChange: (online) => {
+        events.push(online);
+      },
+    });
+
+    await expect(client.listCategories()).rejects.toBeInstanceOf(ApiError);
+    expect(events).toEqual([false]);
+
+    mode = "ok";
+    await expect(client.listCategories()).resolves.toEqual([]);
+    expect(events).toEqual([false, true]);
+
+    mode = "503";
+    await expect(client.listCategories()).rejects.toBeInstanceOf(ApiError);
+    expect(events).toEqual([false, true]);
+  });
+});
+
+describe("iOS 输入框防放大静态防线", () => {
+  const css = readFileSync(new URL("../../apps/web/src/index.css", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../../apps/web/index.html", import.meta.url), "utf8");
+
+  it("移动端输入控件字号锁定 16px", () => {
+    expect(css).toContain("@media (max-width: 767px)");
+    expect(css).toContain("font-size: 16px");
+    expect(css).toContain("overflow-x: clip");
+  });
+
+  it("index.html 不得用 user-scalable=no / maximum-scale=1 破坏无障碍缩放", () => {
+    expect(html).not.toContain("user-scalable=no");
+    expect(html).not.toContain("maximum-scale=1");
   });
 });

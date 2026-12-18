@@ -417,3 +417,26 @@ export async function flushOfflineQueue(
     queue,
   };
 }
+
+/** 前台轻量退避阶梯（毫秒）：2s → 5s → 10s → 15s 封顶 */
+export const OFFLINE_RETRY_DELAYS_MS: readonly number[] = [2000, 5000, 10000, 15000];
+
+/**
+ * 纯函数：按已重试次数取下一次退避延迟（毫秒）。
+ * - retryIndex <= 0 或非有限数（NaN / Infinity）→ 2000
+ * - 超出阶梯长度 → 封顶 15000
+ * - 返回值恒为正整数毫秒
+ */
+export function computeNextRetryDelayMs(retryIndex: number): number {
+  const first = OFFLINE_RETRY_DELAYS_MS[0] as number;
+  const last = OFFLINE_RETRY_DELAYS_MS[OFFLINE_RETRY_DELAYS_MS.length - 1] as number;
+  if (typeof retryIndex !== "number" || !Number.isFinite(retryIndex) || retryIndex <= 0) {
+    return first;
+  }
+  const index = Math.floor(retryIndex);
+  if (index >= OFFLINE_RETRY_DELAYS_MS.length) {
+    return last;
+  }
+  const delay = OFFLINE_RETRY_DELAYS_MS[index];
+  return typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? Math.floor(delay) : last;
+}

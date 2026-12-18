@@ -18,3 +18,17 @@ html.dark {
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+html,
+body {
+  overflow-x: clip;
+}
+
+/* iOS WebKit 对 font-size < 16px 的输入框会强制放大视口且不自动缩回 */
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
