@@ -181,12 +181,35 @@ export interface AppDeps {
   now?: () => Date;
   /** 可注入的 BYOK LLM 分类器（测试用 mock / 部署时默认不注入） */
   llmClassifier?: TextLlmClassifier | null;
+  /** 可注入的结构化日志接收器（测试用 mock / 运行时默认 console.error JSON） */
+  logger?: (entry: Record<string, unknown>) => void;
 }
 
 export function createApp(deps: AppDeps = {}) {
   const app = new Hono<{ Bindings: Env }>();
   const nowDate = deps.now ?? (() => new Date());
   const nowIso = (): string => nowDate().toISOString();
+  const emitErrorLog = (entry: Record<string, unknown>): void => {
+    if (deps.logger) {
+      deps.logger(entry);
+      return;
+    }
+    console.error(JSON.stringify(entry));
+  };
+
+  app.onError((err, c) => {
+    const rawMessage = err instanceof Error ? err.message : String(err);
+    emitErrorLog({
+      event: "api_unhandled_error",
+      method: c.req.method,
+      path: c.req.path,
+      status: 500,
+      errorName: err instanceof Error ? err.name : "UnknownError",
+      errorMessage: rawMessage.slice(0, 200),
+      timestamp: nowIso(),
+    });
+    return c.json({ ok: false, error: "Internal server error" }, 500);
+  });
 
   const resolveRepository = (c: { env?: Env }): LedgerRepository | null => {
     if (deps.repository) {
@@ -2197,4 +2220,4 @@ export default {
   async email(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext): Promise<void> {
     await handleEmailMessage(message as unknown as IncomingEmailMessage, env);
   },
-};
+} satisfies ExportedHandler<Env>;

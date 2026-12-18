@@ -3,8 +3,20 @@
   "name": "multi-source-ledger-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
+  // 生产可观测性：同时启用 Logs 与 Traces，并自动脱敏 URL query string（防个人搜索关键词进入日志/链路）
+  // 个人单用户低频账本默认全量采样（1）；若高并发部署可将 traces.head_sampling_rate 下调至 0.05..0.1
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
   },
   // 线上 /api/health 的 environment 字段来源；避免部署后回传 "unknown"
   "vars": {
