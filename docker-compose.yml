@@ -1,0 +1,26 @@
+services:
+  ledger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-source-ledger
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      SQLITE_PATH: "/data/ledger.db"
+      ENVIRONMENT: "${ENVIRONMENT:-docker}"
+      WEB_ADMIN_PASSWORD: "${WEB_ADMIN_PASSWORD:?Please set WEB_ADMIN_PASSWORD in .env or environment}"
+      API_TOKEN: "${API_TOKEN:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      MAX_BODY_BYTES: "${MAX_BODY_BYTES:-10485760}"
+      LLM_API_URL: "${LLM_API_URL:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_MODEL: "${LLM_MODEL:-}"
+    volumes:
+      - ledger_data:/data
+
+volumes:
+  ledger_data:

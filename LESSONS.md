@@ -136,4 +136,13 @@
 - **预防**：① 移动端所有输入控件必须保证计算字号 `≥ 16px`（禁止用 `user-scalable=no` 破坏无障碍）；② 离线感知必须「浏览器事件 + 真实请求结果 + 前台恢复校对 + 手动刷新联动」四重兜底，不可单押 `navigator.onLine`；③ 任何切后台静默退出的重试定时器，必须在恢复前台与恢复联网路径显式递增 tick 重新唤醒；④ 自动化防线：`tests/web/offline-queue.test.ts` 新增 `computeNextRetryDelayMs`、`onNetworkStatusChange` 及 CSS/HTML 防放大静态断言（440 tests 全绿）。
 - **影响范围**：apps/web/src/index.css、apps/web/src/components/QuickAddDrawer.tsx、apps/web/src/components/OfflineQueueBanner.tsx、apps/web/src/lib/api.ts、apps/web/src/lib/offline-queue.ts、apps/web/src/App.tsx、tests/web/offline-queue.test.ts、iOS PWA
 
+### [2026-12-18] 自建 Node HTTP 桥接必须强制 origin-form 与归一化缓存路径，且 Windows 子进程清理不可误用 `child.killed` 判退出
+
+- **状态**：已闭环
+- **现象**：M5 本机 SQLite 服务测试与双轴审查暴露 3 类隐患：① `new URL(req.url, ...)` 允许绝对 URL（`https://evil/...`）或协议相对路径（`//evil/...`）覆盖协议与主机，绕过 `trustProxy: false` 在明文 HTTP 下伪造 `Secure` Cookie；② `resolveStaticFile` 用未归一化的 `relativeTarget` 匹配 `assets/` 缓存策略，导致 `/assets/../index.html` 误得 `immutable` 缓存；③ 测试清理里把 `child.killed === true` 当作进程已退出，Windows 下子进程尚未释放 SQLite 文件锁即执行 `rmSync` 报 `EPERM`。
+- **根因**：① WHATWG `new URL(input, base)` 在 `input` 含 scheme 或 `//` 时会忽略 `base`，必须先在原始 `req.url` 强制 origin-form；② `path.resolve` 折叠了 `..` 片段后，缓存策略却仍在读取折叠前的输入字符串；③ Node `ChildProcess.killed` 仅表示「已发出信号」，进程真正退出并释放句柄须监听 `close` 并以 `exitCode !== null || signalCode !== null` 判断。
+- **修复**：① 在 `scripts/local-server/server.ts` 强制 `rawUrl.startsWith("/") && !rawUrl.startsWith("//")` 否则 400，`resolveStaticFile` 改用 `relative(rootDir, candidate)` 计算 `Cache-Control`，静态文件改为 `open` 事件后经 `stream.pipeline` 输流并支持共享 `closePromise` 的宽限关闭；② 在 `tests/local/local-server.test.ts` 改为等待 `close` 事件（配 `clearTimeout` + `SIGKILL` 兜底）并补齐绝对 URL、协议相对路径、`/assets/../index.html` 缓存与并发 `close()` 回归测试。
+- **预防**：① 所有 Node HTTP 入口在构造 `new URL(req.url, base)` 前必须校验 origin-form；② 静态文件的权限、MIME 与 `Cache-Control` 均必须基于 `path.relative(rootDir, resolvedCandidate)` 计算；③ 子进程 teardown 一律等待 `close` 事件且禁止用 `child.killed` 短路；④ 自动化防线：`tests/local/local-server.test.ts`。
+- **影响范围**：`scripts/local-server/server.ts`、`tests/local/local-server.test.ts`、本机 SQLite 离线服务
+
 

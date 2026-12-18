@@ -15,8 +15,15 @@ wrangler.local.jsonc
 !.env.example
 !.dev.vars.example
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+data/
 
 # Private real financial statements & personal screenshots (NEVER commit)
 spikes/m0-ingestion/private/

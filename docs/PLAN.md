@@ -45,6 +45,7 @@
   - 实测备注（2026-12-17）：已完成 M4-A～M4-D 四个垂直切片（零依赖跨端 MIME 与招行信用卡电子账单解析＋通用表格兜底、Cloudflare Email Routing `email()` 处理器＋fail-closed 白名单安全边界、繁/简对照 `docs/IOS_SHORTCUTS.md` 与 3 套脱敏蓝图及端到端契约测试、后端 `POST /api/transactions` `sourceRef` 幂等＋前端零 DOM 弱网重试队列＋PWA 图标清单与离线横幅）及双轴独立 `code-review` 整改闭环（`0001_init.sql` 零迁移、零新增依赖、`npm.cmd run check` 29 档 / 435 项测试 + `vite build` 全绿）；已同源部署上线（Worker Version `<redacted-version-id>`），线上 Email Routing 域名绑定待自订网域就绪后在 Cloudflare Dashboard 启用。
 
 ### M5：开源就绪与收尾审查
-- [ ] 验证本机 SQLite / Docker 离线运行模式。
-- [ ] 完善一键部署指南（Cloudflare + 自订网域）、iOS 捷径配置图文教程、`ParserPlugin` 开发文档。
-- [ ] 全量自动化测试与前端构建通过，执行双轴 `code-review` 闭环。
+- [x] 验证本机 SQLite / Docker 离线运行模式。
+- [x] 完善一键部署指南（Cloudflare + 自订网域）、iOS 捷径配置图文教程、`ParserPlugin` 开发文档。
+- [x] 全量自动化测试与前端构建通过，执行双轴 `code-review` 闭环。
+  - 实测备注（2026-12-18）：已完成 M5 全部交付（Node 内置 `node:sqlite` 离线服务与 `esbuild` 单文件 ESM 打包、多阶段 `node:24-slim` `Dockerfile` / `docker-compose.yml` / `.dockerignore` / `.env.example`、MIT `LICENSE`、更新 `README.md`、新增 `docs/DEPLOYMENT.md` 与 `docs/PARSER_PLUGIN.md`、Cloudflare `wrangler.jsonc` 启用 Smart Placement / 关闭 `preview_urls` / 推进 `compatibility_date: 2026-12-08` 并上线验证 Version `<redacted-version-id>`）；通过双轴独立 `code-review` 全量整改闭环。说明：本机 Windows 环境未安装 Docker，`docker build` / `docker compose up` 实机容器运行标注「未验证」，已由真实磁盘 SQLite 端到端重启测试、单文件 bundle 子进程测试及 Docker 配置契约测试覆盖。

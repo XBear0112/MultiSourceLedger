@@ -51,6 +51,9 @@ describe("Worker observability contract", () => {
   it("enables logs, traces, and query-string redaction in apps/api/wrangler.jsonc", () => {
     const wranglerPath = resolve(process.cwd(), "apps/api/wrangler.jsonc");
     const config = parseJsonc(readFileSync(wranglerPath, "utf8")) as {
+      compatibility_date?: string;
+      preview_urls?: boolean;
+      placement?: { mode?: string };
       observability?: {
         enabled?: boolean;
         redact_query_string?: boolean;
@@ -59,6 +62,10 @@ describe("Worker observability contract", () => {
       };
     };
 
+    expect(config.compatibility_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect((config.compatibility_date ?? "") >= "2026-12-08").toBe(true);
+    expect(config.placement?.mode).toBe("smart");
+    expect(config.preview_urls).toBe(false);
     expect(config.observability?.enabled).toBe(true);
     expect(config.observability?.redact_query_string).toBe(true);
     expect(config.observability?.logs?.enabled).toBe(true);

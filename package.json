@@ -10,12 +10,14 @@
   "scripts": {
     "dev:api": "npm --workspace=@ledger/api run dev",
     "dev:web": "npm --workspace=@ledger/web run dev",
-    "typecheck": "npm --workspace=@ledger/core run typecheck && npm --workspace=@ledger/api run typecheck && npm --workspace=@ledger/web run typecheck",
+    "typecheck": "npm --workspace=@ledger/core run typecheck && npm --workspace=@ledger/api run typecheck && npm --workspace=@ledger/web run typecheck && tsc -p scripts/local-server/tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "npm --workspace=@ledger/web run build",
+    "build:local": "node scripts/build-local.mjs",
+    "start:local": "npm run build && npm run build:local && node dist/local-server.mjs",
     "deploy": "npm run build && npm --workspace=@ledger/api run deploy",
-    "check": "npm run typecheck && npm run test && npm run build"
+    "check": "npm run typecheck && npm run build:local && npm run test && npm run build"
   },
   "devDependencies": {
     "typescript": "^5.8.0",

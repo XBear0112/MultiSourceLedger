@@ -1,0 +1,37 @@
+# Git & editor files
+.git/
+.gitignore
+.DS_Store
+Thumbs.db
+*.log
+
+# Dependencies & local build caches (installed cleanly inside builder stage)
+node_modules/
+dist/
+apps/web/dist/
+.vite/
+.wrangler/
+
+# Secrets, private statements & local databases (NEVER send to Docker build context)
+.dev.vars
+.env
+.env.*
+!.env.example
+wrangler.local.jsonc
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+spikes/
+*.private.csv
+*.private.xlsx
+
+# Documentation & tests not required for production bundle
+docs/
+tests/

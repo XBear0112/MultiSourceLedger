@@ -2,7 +2,13 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "multi-source-ledger-api",
   "main": "src/index.ts",
-  "compatibility_date": "2026-01-01",
+  "compatibility_date": "2026-12-08",
+  // Smart Placement：自动将 Worker 调度至更靠近 APAC D1 数据库的节点，降低多步查询往返延迟
+  "placement": {
+    "mode": "smart"
+  },
+  // 私有个人账本关闭版本 Preview URLs，缩小公网暴露面
+  "preview_urls": false,
   // 生产可观测性：同时启用 Logs 与 Traces，并自动脱敏 URL query string（防个人搜索关键词进入日志/链路）
   // 个人单用户低频账本默认全量采样（1）；若高并发部署可将 traces.head_sampling_rate 下调至 0.05..0.1
   "observability": {
