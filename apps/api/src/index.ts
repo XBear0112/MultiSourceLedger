@@ -1663,6 +1663,52 @@ export function createApp(deps: AppDeps = {}) {
     return c.json({ ok: true, updatedCount, notFoundIds });
   });
 
+  app.post("/api/transactions/batch-delete", async (c) => {
+    const guard = await guardMutations(c);
+    if (!guard.repo) {
+      return guardFailure(c, guard);
+    }
+    const repo = guard.repo;
+    if (!repo.deleteTransaction) {
+      return c.json({ ok: false, error: "Delete is not supported by this repository" }, 501);
+    }
+    const body = await readJsonObject(c);
+    if (!body) {
+      return c.json({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const rawIds = body.ids;
+    if (!Array.isArray(rawIds) || rawIds.length < 1 || rawIds.length > MAX_BATCH_UPDATE_IDS) {
+      return c.json(
+        { ok: false, error: `ids must be an array of 1..${MAX_BATCH_UPDATE_IDS} items` },
+        400,
+      );
+    }
+    const ids: string[] = [];
+    for (const raw of rawIds) {
+      if (typeof raw !== "string" || !raw.trim()) {
+        return c.json({ ok: false, error: "ids must contain non-empty strings" }, 400);
+      }
+      const id = raw.trim();
+      if (!ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+
+    const notFoundIds: string[] = [];
+    let deletedCount = 0;
+    for (const id of ids) {
+      const deleted = await repo.deleteTransaction(id);
+      if (deleted) {
+        deletedCount += 1;
+      } else {
+        notFoundIds.push(id);
+      }
+    }
+
+    return c.json({ ok: true, deletedCount, notFoundIds });
+  });
+
   app.delete("/api/transactions/:id", async (c) => {
     const guard = await guardMutations(c);
     if (!guard.repo) {

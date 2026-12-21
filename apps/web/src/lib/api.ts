@@ -182,6 +182,16 @@ export interface BatchUpdateResponse {
   notFoundIds: string[];
 }
 
+export interface BatchDeleteInput {
+  ids: string[];
+}
+
+export interface BatchDeleteResponse {
+  ok: true;
+  deletedCount: number;
+  notFoundIds: string[];
+}
+
 export interface MergeTransactionInput {
   mergeFromId: string;
   preferMerchant?: "target" | "source";
@@ -312,6 +322,7 @@ export interface ApiClient {
   updateTransaction(id: string, patch: UpdateTransactionPatch): Promise<{ ok: true; transaction: Transaction }>;
   deleteTransaction(id: string): Promise<OkResponse>;
   batchUpdateTransactions(input: BatchUpdateInput): Promise<BatchUpdateResponse>;
+  batchDeleteTransactions(input: BatchDeleteInput): Promise<BatchDeleteResponse>;
   mergeTransaction(targetId: string, input: MergeTransactionInput): Promise<MergeTransactionResponse>;
 
   listCategories(): Promise<Category[]>;
@@ -489,6 +500,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       request<OkResponse>(`/api/transactions/${encodeURIComponent(id)}`, { method: "DELETE" }),
     batchUpdateTransactions: (input: BatchUpdateInput) =>
       request<BatchUpdateResponse>("/api/transactions/batch-update", {
+        method: "POST",
+        body: input,
+      }),
+    batchDeleteTransactions: (input: BatchDeleteInput) =>
+      request<BatchDeleteResponse>("/api/transactions/batch-delete", {
         method: "POST",
         body: input,
       }),

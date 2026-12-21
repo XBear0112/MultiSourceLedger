@@ -611,6 +611,44 @@ export function TransactionsPage({
             >
               标为内部转账
             </button>
+            <button
+              type="button"
+              disabled={batchBusy}
+              onClick={() => {
+                if (batchBusy || selected.size === 0) {
+                  return;
+                }
+                const count = selected.size;
+                const confirmed = window.confirm(
+                  `确定永久删除已选的 ${count} 笔流水？删除后无法恢复（如仅需从统计中排除并防止重导，建议改状态为已归档）。`,
+                );
+                if (!confirmed) {
+                  return;
+                }
+                const ids = [...selected];
+                const resetPage = page > 0 && count >= items.length;
+                void (async () => {
+                  setBatchBusy(true);
+                  setError(null);
+                  try {
+                    const res = await api.batchDeleteTransactions({ ids });
+                    showToast(`批量删除：已删除 ${res.deletedCount} 笔`);
+                    setSelected(new Set<string>());
+                    if (resetPage) {
+                      setPage(0);
+                    }
+                    onDataChanged();
+                  } catch (batchError) {
+                    setError(batchError instanceof Error ? batchError.message : "批量删除失败");
+                  } finally {
+                    setBatchBusy(false);
+                  }
+                })();
+              }}
+              className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-3 py-1.5 text-sm font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 disabled:opacity-50"
+            >
+              批量删除
+            </button>
           </div>
         </div>
       )}

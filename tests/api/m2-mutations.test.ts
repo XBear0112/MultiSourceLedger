@@ -259,6 +259,51 @@ describe("M2-A 批量更新", () => {
   });
 });
 
+describe("批量删除", () => {
+  it("POST /api/transactions/batch-delete 批量删除、去重、报告 notFoundIds、释放指纹，并拒绝非法输入与未登录", async () => {
+    await insertTx({ id: "tx_d1", sourceHash: "hd1" });
+    await insertTx({ id: "tx_d2", sourceHash: "hd2" });
+    await insertTx({ id: "tx_keep", sourceHash: "hkeep" });
+
+    const unauth = await app.request(
+      "/api/transactions/batch-delete",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: ["tx_d1"] }),
+      },
+      env,
+    );
+    expect(unauth.status).toBe(401);
+
+    expect((await json("/api/transactions/batch-delete", "POST", { ids: [] })).status).toBe(400);
+    expect(
+      (
+        await json("/api/transactions/batch-delete", "POST", {
+          ids: Array.from({ length: 201 }, (_, index) => `tx_${index}`),
+        })
+      ).status,
+    ).toBe(400);
+    expect((await json("/api/transactions/batch-delete", "POST", { ids: ["  "] })).status).toBe(400);
+
+    const res = await json("/api/transactions/batch-delete", "POST", {
+      ids: ["tx_d1", " tx_d2 ", "tx_d1", "tx_ghost"],
+    });
+    expect(res.status).toBe(200);
+    const body = await bodyOf(res);
+    expect(body.deletedCount).toBe(2);
+    expect(body.notFoundIds).toEqual(["tx_ghost"]);
+
+    expect(db.prepare("SELECT id FROM transactions WHERE id = 'tx_d1'").get()).toBeUndefined();
+    expect(db.prepare("SELECT id FROM transactions WHERE id = 'tx_d2'").get()).toBeUndefined();
+    expect(db.prepare("SELECT id FROM transactions WHERE id = 'tx_keep'").get()).toBeDefined();
+    expect(
+      db.prepare("SELECT source_hash FROM transaction_source_hashes WHERE source_hash IN ('hd1', 'hd2')").all(),
+    ).toHaveLength(0);
+    expect(await repo.findBySourceHash("hd1")).toBeNull();
+  });
+});
+
 describe("M2-A 手动合并去重", () => {
   it("合并保留追溯、preferMerchant、重汇幂等指向主交易；自合并 400 / 已归档 409 / 404", async () => {
     await insertTx({

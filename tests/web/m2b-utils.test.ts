@@ -201,6 +201,20 @@ describe("createApiClient", () => {
 
     await expect(api.listCategories()).rejects.toMatchObject({ status: 0 });
   });
+
+  it("batchDeleteTransactions 发送 POST /api/transactions/batch-delete 并解析結果", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ ok: true, deletedCount: 2, notFoundIds: ["tx_missing"] }),
+    );
+    const api = createApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+    const res = await api.batchDeleteTransactions({ ids: ["tx_1", "tx_2", "tx_missing"] });
+    expect(res).toEqual({ ok: true, deletedCount: 2, notFoundIds: ["tx_missing"] });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/transactions/batch-delete");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe(JSON.stringify({ ids: ["tx_1", "tx_2", "tx_missing"] }));
+  });
 });
 
 describe("theme 纯函数", () => {
