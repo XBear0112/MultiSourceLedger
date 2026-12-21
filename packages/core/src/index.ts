@@ -3,6 +3,7 @@ export * from "./ports/parser.ts";
 export * from "./ports/repository.ts";
 export * from "./ports/llm-classifier.ts";
 export * from "./ingestion/classifier.ts";
+export * from "./ingestion/history-classifier.ts";
 export * from "./ingestion/fingerprint.ts";
 export * from "./ingestion/ocr-parser.ts";
 export * from "./ingestion/reconciler.ts";

@@ -4,6 +4,7 @@ import type {
   ClassificationRule,
   ImportBatchRecord,
   LedgerRepository,
+  MerchantCategoryStat,
   SessionRecord,
   Transaction,
   TransactionFilter,
@@ -582,6 +583,19 @@ export class SqlLedgerRepository implements LedgerRepository {
       "SELECT * FROM transactions WHERE category_id IS NULL AND status != 'archived' ORDER BY occurred_at ASC, created_at ASC, id ASC",
     );
     return rows.map(mapTransaction);
+  }
+
+  async listMerchantCategoryStats(): Promise<MerchantCategoryStat[]> {
+    const rows = await this.executor.all<Row>(
+      "SELECT merchant, category_id, tx_type, COUNT(*) AS cnt, MAX(occurred_at) AS last_occurred_at FROM transactions WHERE category_id IS NOT NULL AND status != 'archived' AND TRIM(merchant) != '' GROUP BY merchant, category_id, tx_type",
+    );
+    return rows.map((row) => ({
+      merchant: asString(row.merchant),
+      categoryId: asString(row.category_id),
+      txType: asString(row.tx_type) as TxType,
+      count: asNumber(row.cnt, 0),
+      lastOccurredAt: asString(row.last_occurred_at),
+    }));
   }
 
   async updateCategory(category: Category): Promise<void> {

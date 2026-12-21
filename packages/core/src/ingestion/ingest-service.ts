@@ -8,6 +8,7 @@ import type {
 import type { LedgerRepository } from "../ports/repository.ts";
 import type { TextLlmClassifier } from "../ports/llm-classifier.ts";
 import { classifyMerchant } from "./classifier.ts";
+import { classifyByHistory, type MerchantCategoryStat } from "./history-classifier.ts";
 import { computeSourceHash } from "./fingerprint.ts";
 import {
   reconcileIngestDrafts,
@@ -284,8 +285,9 @@ async function materializePlan(
   },
 ): Promise<Array<{ tx: Transaction; changed: boolean; isNew: boolean }>> {
   const llmMinConfidence = options.llmMinConfidence ?? DEFAULT_LLM_MIN_CONFIDENCE;
-  // 整个批次仅查询一次规则 / 分类，避免 N+1
+  // 整个批次仅查询一次规则 / 历史统计 / 分类，避免 N+1
   let enabledRules: ClassificationRule[] | null = null;
+  let historyStats: MerchantCategoryStat[] | null = null;
   let allCategories: Category[] | null = null;
 
   const loadRules = async (): Promise<ClassificationRule[]> => {
@@ -295,6 +297,14 @@ async function materializePlan(
         : [];
     }
     return enabledRules;
+  };
+  const loadHistoryStats = async (): Promise<MerchantCategoryStat[]> => {
+    if (historyStats === null) {
+      historyStats = repo.listMerchantCategoryStats
+        ? await repo.listMerchantCategoryStats()
+        : [];
+    }
+    return historyStats;
   };
   const loadCategories = async (): Promise<Category[]> => {
     if (allCategories === null) {
@@ -317,6 +327,7 @@ async function materializePlan(
     );
 
     // 仅对「新建或合并后仍无分类」且本次会落库的流水做自动分类
+    // 优先级：① 固定规则 → ② 历史流水自动学习 → ③ 可选 BYOK LLM
     if (changed && options.autoClassify && tx.categoryId === null) {
       const rules = await loadRules();
       const match = rules.length > 0 ? classifyMerchant(tx.merchant, rules) : null;
@@ -327,30 +338,51 @@ async function materializePlan(
         if (match.targetTxType !== null) {
           tx.txType = match.targetTxType;
         }
-      } else if (options.llmClassifier && repo.listCategories) {
-        const categories = await loadCategories();
-        if (categories.length > 0) {
-          let suggestion = null;
-          try {
-            suggestion = await options.llmClassifier.suggest({
+      } else {
+        const stats = await loadHistoryStats();
+        if (stats.length > 0) {
+          const categories = repo.listCategories ? await loadCategories() : null;
+          const allowedCategoryIds =
+            categories && categories.length > 0
+              ? new Set(categories.map((category) => category.id))
+              : undefined;
+          const historyMatch = classifyByHistory(
+            {
               merchant: tx.merchant,
-              amountCents: tx.amountCents,
-              direction: tx.direction,
               txType: tx.txType,
-              note: tx.note,
-              categories,
-            });
-          } catch {
-            suggestion = null;
+              ...(allowedCategoryIds ? { allowedCategoryIds } : {}),
+            },
+            stats,
+          );
+          if (historyMatch) {
+            tx.categoryId = historyMatch.categoryId;
           }
-          if (
-            suggestion &&
-            suggestion.categoryId &&
-            suggestion.confidence >= llmMinConfidence &&
-            // 核心层白名单防线：自定义 TextLlmClassifier 也绝不写入幻觉 categoryId
-            categories.some((category) => category.id === suggestion.categoryId)
-          ) {
-            tx.categoryId = suggestion.categoryId;
+        }
+        if (tx.categoryId === null && options.llmClassifier && repo.listCategories) {
+          const categories = await loadCategories();
+          if (categories.length > 0) {
+            let suggestion = null;
+            try {
+              suggestion = await options.llmClassifier.suggest({
+                merchant: tx.merchant,
+                amountCents: tx.amountCents,
+                direction: tx.direction,
+                txType: tx.txType,
+                note: tx.note,
+                categories,
+              });
+            } catch {
+              suggestion = null;
+            }
+            if (
+              suggestion &&
+              suggestion.categoryId &&
+              suggestion.confidence >= llmMinConfidence &&
+              // 核心层白名单防线：自定义 TextLlmClassifier 也绝不写入幻觉 categoryId
+              categories.some((category) => category.id === suggestion.categoryId)
+            ) {
+              tx.categoryId = suggestion.categoryId;
+            }
           }
         }
       }

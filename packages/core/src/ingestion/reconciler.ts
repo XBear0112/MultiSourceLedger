@@ -345,7 +345,7 @@ export async function reconcileIngestDrafts(
 
     if (candidates.length >= 2) {
       const record = createRecord(draft, hash);
-      record.status = "pending_review";
+      record.status = "confirmed";
       record.possibleDuplicateIds = candidates.map((candidate) => candidate.id);
       record.reviewReason = "ambiguous_cross_source_match";
       ledger.push(record);

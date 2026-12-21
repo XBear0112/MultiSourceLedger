@@ -107,7 +107,7 @@ describe("第二层跨源合并与商户补强", () => {
     expect(result.stats.merged).toBe(0);
   });
 
-  it("两个相容候选时不静默合并，转入 pending_review", async () => {
+  it("两个相容候选时不静默合并，自动入账并保留疑似重复标记", async () => {
     const a = draft({ sourceType: "wechat_csv", sourceRef: "W1", merchant: "全家便利店", amountCents: 2500, occurredAt: "2026-11-20T12:05:00+08:00" });
     const b = draft({ sourceType: "wechat_csv", sourceRef: "W2", merchant: "7-Eleven便利店", amountCents: 2500, occurredAt: "2026-11-20T12:08:00+08:00" });
     const bank = draft({ sourceType: "bank_csv", sourceRef: "B1", merchant: "财付通-微信支付", amountCents: 2500, occurredAt: "2026-11-20T12:06:00+08:00" });
@@ -115,7 +115,7 @@ describe("第二层跨源合并与商户补强", () => {
     expect(result.transactions).toHaveLength(3);
     expect(result.stats.flaggedPendingReview).toBe(1);
     const flagged = result.transactions[2];
-    expect(flagged?.status).toBe("pending_review");
+    expect(flagged?.status).toBe("confirmed");
     expect(flagged?.reviewReason).toBe("ambiguous_cross_source_match");
     expect(flagged?.possibleDuplicateIds).toHaveLength(2);
   });

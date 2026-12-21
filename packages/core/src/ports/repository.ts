@@ -11,6 +11,7 @@ import type {
   TxType,
   WebhookTokenSummary,
 } from "../domain/transaction.ts";
+import type { MerchantCategoryStat } from "../ingestion/history-classifier.ts";
 
 export interface TransactionFilter {
   from?: string;
@@ -106,6 +107,9 @@ export interface LedgerRepository {
 
   /** 仅 category_id IS NULL AND status != 'archived' 的流水 */
   listUncategorizedTransactions?(): Promise<Transaction[]>;
+
+  /** 聚合历史已分类流水的商户×分类×交易类型统计，供自动分类使用 */
+  listMerchantCategoryStats?(): Promise<MerchantCategoryStat[]>;
 
   // ---- 分类编辑 / 删除与多账户 CRUD（M2-A，全部可选以兼容既有内存 mock） ----
   updateCategory?(category: Category): Promise<void>;

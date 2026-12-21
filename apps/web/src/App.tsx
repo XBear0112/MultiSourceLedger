@@ -30,7 +30,6 @@ import { AuthGate } from "./components/AuthGate";
 import { OfflineQueueBanner } from "./components/OfflineQueueBanner";
 import { OverviewPage, type NavTab } from "./components/OverviewPage";
 import { QuickAddDrawer } from "./components/QuickAddDrawer";
-import { InboxPage } from "./components/InboxPage";
 import { TransactionsPage } from "./components/TransactionsPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { TransactionEditDrawer } from "./components/TransactionEditDrawer";
@@ -40,8 +39,6 @@ type AuthStatus = "loading" | "unauthenticated" | "ready";
 interface SharedData {
   categories: Category[];
   accounts: Account[];
-  pendingCount: number;
-  confirmedUncategorizedCount: number;
   uncategorizedCount: number;
   recentTransactions: Transaction[];
 }
@@ -49,16 +46,13 @@ interface SharedData {
 const EMPTY_SHARED: SharedData = {
   categories: [],
   accounts: [],
-  pendingCount: 0,
-  confirmedUncategorizedCount: 0,
   uncategorizedCount: 0,
   recentTransactions: [],
 };
 
 const TABS: ReadonlyArray<{ id: NavTab; label: string; hint: string }> = [
   { id: "overview", label: "报表总览", hint: "本月统计与最近流水" },
-  { id: "transactions", label: "流水明细", hint: "筛选、编辑与批量操作" },
-  { id: "inbox", label: "待确认", hint: "裁决与合并" },
+  { id: "transactions", label: "流水明细", hint: "筛选、行内改类与批量操作" },
   { id: "settings", label: "导入与设置", hint: "分类、账户、规则与令牌" },
 ];
 
@@ -224,20 +218,10 @@ export function App() {
 
     (async () => {
       try {
-        const [
-          categories,
-          accounts,
-          pending,
-          confirmedUncategorized,
-          uncategorized,
-          recent,
-        ] = await Promise.all([
+        const [categories, accounts, uncategorized, recent] = await Promise.all([
           api.listCategories(),
           // 含已归档账户：历史流水绑定已归档账户时仍能显示账户名（抽屉内部再过滤未归档账户）
           api.listAccounts({ includeArchived: true }),
-          api.listTransactions({ status: "pending_review", limit: 1 }),
-          // 与 pending 互不相交：已确认且未分类
-          api.listTransactions({ status: "confirmed", uncategorizedOnly: true, limit: 1 }),
           api.listTransactions({ uncategorizedOnly: true, limit: 1 }),
           api.listTransactions({ limit: 20 }),
         ]);
@@ -247,8 +231,6 @@ export function App() {
         setShared({
           categories,
           accounts,
-          pendingCount: pending.total,
-          confirmedUncategorizedCount: confirmedUncategorized.total,
           uncategorizedCount: uncategorized.total,
           recentTransactions: recent.items,
         });
@@ -344,6 +326,23 @@ export function App() {
   const showToast = useCallback((text: string) => {
     setToast({ id: Date.now(), text });
   }, []);
+
+  const handleQuickCategoryChange = useCallback(
+    async (txId: string, categoryId: string | null) => {
+      try {
+        await api.updateTransaction(txId, { categoryId });
+        const categoryName =
+          categoryId === null
+            ? "未分类"
+            : (shared.categories.find((item) => item.id === categoryId)?.name ?? "新分类");
+        showToast(`已改为「${categoryName}」`);
+        onDataChanged();
+      } catch (err) {
+        showToast(err instanceof Error ? `修改分类失败：${err.message}` : "修改分类失败");
+      }
+    },
+    [api, shared.categories, showToast, onDataChanged],
+  );
 
   useEffect(() => {
     if (toast === null) {
@@ -583,9 +582,6 @@ export function App() {
     );
   }
 
-  // 精确联集：待确认 + 已确认未分类（两集合互不相交，无双重计数）
-  const inboxTotal = shared.pendingCount + shared.confirmedUncategorizedCount;
-
   return (
     <div className="min-h-dvh flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950">
       {/* Desktop sidebar */}
@@ -607,12 +603,12 @@ export function App() {
               }`}
             >
               <span>{tab.label}</span>
-              {tab.id === "inbox" && inboxTotal > 0 && (
+              {tab.id === "transactions" && shared.uncategorizedCount > 0 && (
                 <span
-                  title={`待确认 ${shared.pendingCount} 笔 · 未分类 ${shared.uncategorizedCount} 笔`}
-                  className="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums"
+                  title={`未分类 ${shared.uncategorizedCount} 笔`}
+                  className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums"
                 >
-                  {inboxTotal}
+                  {shared.uncategorizedCount}
                 </span>
               )}
             </button>
@@ -688,13 +684,23 @@ export function App() {
             recentTransactions={shared.recentTransactions}
             categories={shared.categories}
             accounts={shared.accounts}
-            pendingCount={shared.pendingCount}
             uncategorizedCount={shared.uncategorizedCount}
-            inboxTotal={inboxTotal}
             onNavigate={navigateTab}
             onQuickAdd={() => setQuickAddOpen(true)}
             onRefresh={() => void handleManualRefresh()}
             onSelectTransaction={(tx) => setOverviewEditing(tx)}
+            onQuickCategoryChange={handleQuickCategoryChange}
+            onDrillDownUncategorized={() => {
+              setDrillDown({
+                token: Date.now(),
+                filter: {
+                  datePreset: "all",
+                  categoryFilter: UNCATEGORIZED_TOKEN,
+                  excludeArchived: true,
+                },
+              });
+              setActiveTab("transactions");
+            }}
             onDrillDown={(payload) => {
               setDrillDown({
                 token: Date.now(),
@@ -724,20 +730,7 @@ export function App() {
             drillDownFilter={drillDown}
             onDataChanged={onDataChanged}
             showToast={showToast}
-          />
-        )}
-
-        {activeTab === "inbox" && (
-          <InboxPage
-            api={api}
-            categories={shared.categories}
-            accounts={shared.accounts}
-            pendingCount={shared.pendingCount}
-            uncategorizedCount={shared.uncategorizedCount}
-            refreshKey={refreshKey}
-            onDataChanged={onDataChanged}
-            showToast={showToast}
-            onNavigateTransactions={() => navigateTab("transactions")}
+            onQuickCategoryChange={handleQuickCategoryChange}
           />
         )}
 
@@ -766,7 +759,7 @@ export function App() {
 
       {/* Mobile bottom tab bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-3">
           {TABS.map((tab) => (
             <button
               key={tab.id}
@@ -779,9 +772,9 @@ export function App() {
               }`}
             >
               {tab.label}
-              {tab.id === "inbox" && inboxTotal > 0 && (
-                <span className="absolute right-3 top-1.5 min-w-4 rounded-full bg-rose-600 px-1 text-[10px] font-semibold text-white tabular-nums">
-                  {inboxTotal}
+              {tab.id === "transactions" && shared.uncategorizedCount > 0 && (
+                <span className="absolute right-4 top-1.5 min-w-4 rounded-full bg-amber-500 px-1 text-[10px] font-semibold text-white tabular-nums">
+                  {shared.uncategorizedCount}
                 </span>
               )}
             </button>
@@ -808,6 +801,7 @@ export function App() {
         api={api}
         categories={shared.categories}
         accounts={shared.accounts}
+        showToast={showToast}
         onClose={() => setOverviewEditing(null)}
         onUpdated={() => {
           setOverviewEditing(null);

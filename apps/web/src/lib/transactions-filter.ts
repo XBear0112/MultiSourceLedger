@@ -161,6 +161,15 @@ export function extractSuggestedCategoryId(res: SuggestCategoryResponse): Sugges
     };
   }
 
+  if (res.source === "history" && res.historyMatch != null) {
+    return {
+      categoryId: res.historyMatch.categoryId,
+      txType: res.historyMatch.txType,
+      sourceLabel: `历史学习：${res.historyMatch.matchedMerchant}（${res.historyMatch.sampleCount} 笔）`,
+      confidence: res.historyMatch.confidence,
+    };
+  }
+
   if (res.source === "llm" && typeof res.suggestion === "object" && res.suggestion !== null) {
     const suggestion = res.suggestion as Record<string, unknown>;
     return {

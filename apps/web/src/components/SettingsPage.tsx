@@ -8,11 +8,12 @@ import type {
   TxType,
   WebhookTokenSummary,
 } from "@ledger/core";
-import type { ApiClient } from "../lib/api";
+import type { ApiClient, HistoryPatternItem } from "../lib/api";
 import type { NavTab } from "./OverviewPage";
 import { ImportWorkbench } from "./ImportWorkbench";
 import { ExportBackupPanel } from "./ExportBackupPanel";
 import type { ThemePreference } from "../lib/theme";
+import { buildRememberRuleInput } from "../lib/transactions-filter";
 import {
   ACCOUNT_KIND_LABELS,
   CATEGORY_COLOR_PRESETS,
@@ -58,7 +59,7 @@ export interface SettingsPageProps {
   themePref: ThemePreference;
   onThemeChange: (pref: ThemePreference) => void;
   onLogout: () => void;
-  /** 导入完成后一键跳转「待确认」或「流水明细」 */
+  /** 导入完成后一键跳转「流水明细」 */
   onNavigate?: (tab: NavTab) => void;
 }
 
@@ -158,6 +159,7 @@ export function SettingsPage({
   const [categories, setCategories] = useState<Category[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [rules, setRules] = useState<ClassificationRule[]>([]);
+  const [historyPatterns, setHistoryPatterns] = useState<HistoryPatternItem[]>([]);
   const [tokens, setTokens] = useState<WebhookTokenSummary[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -174,16 +176,18 @@ export function SettingsPage({
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const [categoryList, accountList, ruleList, tokenList] = await Promise.all([
+      const [categoryList, accountList, ruleList, tokenList, patternList] = await Promise.all([
         api.listCategories(),
         api.listAccounts({ includeArchived: true }),
         api.listRules(),
         api.listTokens(),
+        api.listHistoryPatterns(),
       ]);
       setCategories(categoryList);
       setAccounts(accountList);
       setRules(ruleList);
       setTokens(tokenList);
+      setHistoryPatterns(patternList);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "设置数据加载失败");
@@ -440,6 +444,34 @@ export function SettingsPage({
       showToast(`已扫描 ${res.scanned} 笔，自动更新 ${res.updated} 笔`);
       await afterMutation();
     });
+
+  const handleApplyRulesWithHistory = () =>
+    run(async () => {
+      const res = await api.applyRules({ includeHistory: true });
+      const ruleUpdated = res.ruleUpdated ?? 0;
+      const historyUpdated = res.historyUpdated ?? 0;
+      showToast(`规则命中 ${ruleUpdated} 笔，历史学习命中 ${historyUpdated} 笔`);
+      await afterMutation();
+    });
+
+  const handlePromotePattern = (pattern: HistoryPatternItem) => {
+    const built = buildRememberRuleInput({
+      merchant: pattern.merchant,
+      categoryId: pattern.categoryId,
+      txType: pattern.txType,
+      applyRetroactively: true,
+    });
+    if (!built.ok) {
+      setError(built.error);
+      return;
+    }
+    void run(async () => {
+      const res = await api.createRule(built.input);
+      const updated = res.backfill?.updated ?? 0;
+      showToast(`已固化规则「${built.input.name}」，回溯更新 ${updated} 笔`);
+      await afterMutation();
+    });
+  };
 
   const handleApplySingleRule = (rule: ClassificationRule) =>
     run(async () => {
@@ -900,14 +932,26 @@ export function SettingsPage({
 
       {section === "rules" && (
         <section className="space-y-4">
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+            自动分类顺序：① 固定规则 → ② 历史流水自动学习 → ③ 可选 LLM
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleApplyAllRules()}
+              onClick={() => void handleApplyRulesWithHistory()}
               className={BUTTON_PRIMARY}
             >
-              立即回溯全部未分类流水
+              规则 + 历史流水一键补全未分类
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleApplyAllRules()}
+              className={BUTTON_SECONDARY}
+            >
+              仅用固定规则回溯
             </button>
           </div>
 
@@ -1080,6 +1124,56 @@ export function SettingsPage({
                 </button>
               )}
             </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">历史流水自动学习</h3>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                根据已分类流水自动推断，可一键转为固定规则
+              </span>
+            </div>
+            {historyPatterns.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                暂无稳定的历史分类模式，手动归类几笔流水后会自动出现在这里。
+              </p>
+            ) : (
+              historyPatterns.map((pattern) => (
+                <div
+                  key={`${pattern.normalizedCore}-${pattern.txType}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 dark:border-slate-800 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-medium">{pattern.merchant}</span>
+                      <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                        {TX_TYPE_LABELS[pattern.txType]}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {pattern.matchCount}/{pattern.totalCount} 笔 · {Math.round(pattern.consistency * 100)}%
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      自动分类为：{categoryNameById.get(pattern.categoryId) ?? "（分类已删除）"}
+                    </p>
+                  </div>
+                  {pattern.coveredByRuleId !== null ? (
+                    <span className="rounded-full bg-emerald-100 dark:bg-emerald-950/60 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      已有固定规则
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handlePromotePattern(pattern)}
+                      className={BUTTON_SECONDARY}
+                    >
+                      转为固定规则
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         </section>
       )}

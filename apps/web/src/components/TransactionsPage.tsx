@@ -12,6 +12,7 @@ import {
   type TransactionsFilterState,
 } from "../lib/transactions-filter";
 import { TransactionEditDrawer } from "./TransactionEditDrawer";
+import { InlineCategorySelect } from "./InlineCategorySelect";
 
 const PAGE_LIMIT = 50;
 
@@ -24,8 +25,7 @@ const DATE_PRESETS: ReadonlyArray<{ id: DatePreset; label: string }> = [
 
 const STATUS_OPTIONS: ReadonlyArray<{ id: TxStatus | ""; label: string }> = [
   { id: "", label: "全部" },
-  { id: "confirmed", label: "已确认" },
-  { id: "pending_review", label: "待确认" },
+  { id: "confirmed", label: "正常入账" },
   { id: "archived", label: "已归档" },
 ];
 
@@ -40,11 +40,13 @@ export interface TransactionsPageProps {
   refreshKey: number;
   onDataChanged: () => void;
   showToast: (text: string) => void;
+  /** 行内一键修改分类 */
+  onQuickCategoryChange: (txId: string, categoryId: string | null) => Promise<void>;
   /** 一次性下钻筛选：token 递增即覆写当前筛选并回到第一页 */
   drillDownFilter?: { token: number; filter: Partial<TransactionsFilterState> } | null;
 }
 
-/** M2-D 流水明细：多维筛选 + 分页 + 批量整理（改分类 / 内部转账 / 批量确认） */
+/** 流水明细：多维筛选 + 行内改类 + 分页 + 批量整理 */
 export function TransactionsPage({
   api,
   categories,
@@ -53,6 +55,7 @@ export function TransactionsPage({
   drillDownFilter,
   onDataChanged,
   showToast,
+  onQuickCategoryChange,
 }: TransactionsPageProps) {
   // 首次挂载即套用下钻筛选：避免「默认筛选请求一次 + effect 再请求一次」的双重拉取
   const [filter, setFilter] = useState<TransactionsFilterState>(() =>
@@ -75,6 +78,22 @@ export function TransactionsPage({
   const [batchCategoryId, setBatchCategoryId] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
   const [editing, setEditing] = useState<Transaction | null>(null);
+  const [updatingCategoryId, setUpdatingCategoryId] = useState<string | null>(null);
+
+  const handleInlineCategory = useCallback(
+    async (txId: string, categoryId: string | null) => {
+      if (updatingCategoryId !== null) {
+        return;
+      }
+      setUpdatingCategoryId(txId);
+      try {
+        await onQuickCategoryChange(txId, categoryId);
+      } finally {
+        setUpdatingCategoryId(null);
+      }
+    },
+    [onQuickCategoryChange, updatingCategoryId],
+  );
 
   useEffect(() => {
     const token = drillDownFilter?.token ?? null;
@@ -432,8 +451,9 @@ export function TransactionsPage({
                   : "text-emerald-600 dark:text-emerald-400";
             return (
               <li key={tx.id}>
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     if (batchMode) {
                       setSelected((previous) => toggleSelection(previous, tx.id));
@@ -441,7 +461,17 @@ export function TransactionsPage({
                       setEditing(tx);
                     }
                   }}
-                  className={`w-full rounded-xl border p-3 text-left transition ${
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      if (batchMode) {
+                        setSelected((previous) => toggleSelection(previous, tx.id));
+                      } else {
+                        setEditing(tx);
+                      }
+                    }
+                  }}
+                  className={`w-full cursor-pointer rounded-xl border p-3 text-left transition ${
                     batchMode && isSelected
                       ? "border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/30"
                       : "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60"
@@ -463,9 +493,18 @@ export function TransactionsPage({
                           {tx.merchant.trim() === "" ? "未填写商户" : tx.merchant}
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                          <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">
-                            {tx.categoryId ? (categoryNames.get(tx.categoryId) ?? "未知分类") : "未分类"}
-                          </span>
+                          {batchMode ? (
+                            <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">
+                              {tx.categoryId ? (categoryNames.get(tx.categoryId) ?? "未知分类") : "未分类"}
+                            </span>
+                          ) : (
+                            <InlineCategorySelect
+                              value={tx.categoryId}
+                              categories={categories}
+                              disabled={updatingCategoryId === tx.id}
+                              onChange={(nextCategoryId) => void handleInlineCategory(tx.id, nextCategoryId)}
+                            />
+                          )}
                           {tx.accountId && (
                             <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">
                               {accountNames.get(tx.accountId) ?? "未知账户"}
@@ -474,9 +513,9 @@ export function TransactionsPage({
                           <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">
                             {SOURCE_TYPE_LABELS[tx.sourceType]}
                           </span>
-                          {tx.status === "pending_review" && (
+                          {(tx.possibleDuplicateIds?.length ?? 0) > 0 && (
                             <span className="rounded-full bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-amber-700 dark:text-amber-300">
-                              待确认
+                              疑似重复
                             </span>
                           )}
                           {tx.status === "archived" && (
@@ -501,7 +540,7 @@ export function TransactionsPage({
                       </div>
                     </div>
                   </div>
-                </button>
+                </div>
               </li>
             );
           })}
@@ -572,18 +611,6 @@ export function TransactionsPage({
             >
               标为内部转账
             </button>
-            <button
-              type="button"
-              disabled={batchBusy}
-              onClick={() => {
-                void runBatch("批量确认", () =>
-                  api.batchUpdateTransactions({ ids: [...selected], status: "confirmed" }),
-                );
-              }}
-              className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-sm text-slate-700 dark:text-slate-200 disabled:opacity-50"
-            >
-              批量确认
-            </button>
           </div>
         </div>
       )}
@@ -593,6 +620,7 @@ export function TransactionsPage({
         api={api}
         categories={categories}
         accounts={accounts}
+        showToast={showToast}
         onClose={() => setEditing(null)}
         onUpdated={() => {
           setEditing(null);

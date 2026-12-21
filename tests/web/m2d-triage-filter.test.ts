@@ -136,6 +136,29 @@ describe("extractSuggestedCategoryId", () => {
     expect(result.confidence).toBeNull();
   });
 
+  it("历史学习命中：返回 categoryId、样本数文案与置信度", () => {
+    const result = extractSuggestedCategoryId(
+      suggest({
+        source: "history",
+        historyMatch: {
+          categoryId: "cat-coffee",
+          txType: "expense",
+          confidence: 0.9,
+          strategy: "core",
+          matchedMerchant: "瑞幸咖啡（科技园店）",
+          sampleCount: 4,
+          consistency: 1,
+        },
+      }),
+    );
+    expect(result).toEqual({
+      categoryId: "cat-coffee",
+      txType: "expense",
+      sourceLabel: "历史学习：瑞幸咖啡（科技园店）（4 笔）",
+      confidence: 0.9,
+    });
+  });
+
   it("LLM 建议：安全读取 categoryId / txType / confidence", () => {
     const result = extractSuggestedCategoryId(
       suggest({

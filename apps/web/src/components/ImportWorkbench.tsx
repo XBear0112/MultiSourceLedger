@@ -56,7 +56,7 @@ type ActionFilter = "all" | IngestAction;
 const ACTION_LABELS: Readonly<Record<IngestAction, string>> = {
   inserted: "新增",
   merged_draft: "合并补强",
-  flagged_pending_review: "待确认",
+  flagged_pending_review: "疑似重复",
   skipped_duplicate: "重复跳过",
 };
 
@@ -801,7 +801,7 @@ export function ImportWorkbench({
                 </p>
               </div>
               <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 p-3">
-                <p className="text-xs text-amber-700 dark:text-amber-300">疑似重复待确认</p>
+                <p className="text-xs text-amber-700 dark:text-amber-300">疑似重复（自动入账）</p>
                 <p className="mt-1 text-xl font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
                   {previewStats.flaggedPendingReview}
                 </p>
@@ -983,18 +983,11 @@ export function ImportWorkbench({
               </p>
               <p className="text-xs text-emerald-700 dark:text-emerald-300 tabular-nums">
                 提交 {importResult.totalInput} 笔 · 新增 {importResult.inserted} · 合并{" "}
-                {importResult.merged} · 待确认 {importResult.flaggedPendingReview} · 重复跳过{" "}
+                {importResult.merged} · 疑似重复 {importResult.flaggedPendingReview} · 重复跳过{" "}
                 {importResult.skippedDuplicate}
               </p>
               {onNavigate && (
                 <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate("inbox")}
-                    className={BUTTON_SECONDARY}
-                  >
-                    前往待确认收件匣
-                  </button>
                   <button
                     type="button"
                     onClick={() => onNavigate("transactions")}

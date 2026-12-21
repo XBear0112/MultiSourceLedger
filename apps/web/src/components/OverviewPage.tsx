@@ -10,8 +10,9 @@ import {
 import { ACCOUNT_KIND_LABELS, SOURCE_TYPE_LABELS, formatLocalDateTime, formatTxAmount } from "../lib/format";
 import { CategoryDonutChart } from "./charts/CategoryDonutChart";
 import { TrendChart } from "./charts/TrendChart";
+import { InlineCategorySelect } from "./InlineCategorySelect";
 
-export type NavTab = "overview" | "transactions" | "inbox" | "settings";
+export type NavTab = "overview" | "transactions" | "settings";
 
 export interface DrillDownPayload {
   customFrom: string;
@@ -25,10 +26,7 @@ export interface OverviewPageProps {
   recentTransactions: ReadonlyArray<Transaction>;
   categories: ReadonlyArray<Category>;
   accounts: ReadonlyArray<Account>;
-  pendingCount: number;
   uncategorizedCount: number;
-  /** 精确联集：待确认 + 已确认未分类（互不相交，避免双重计数） */
-  inboxTotal: number;
   onNavigate: (tab: NavTab) => void;
   onQuickAdd: () => void;
   /** 手动重拉（外部上传新账单后立即同步） */
@@ -37,6 +35,10 @@ export interface OverviewPageProps {
   onSelectTransaction: (tx: Transaction) => void;
   /** 圆环图分类下钻到流水明细 */
   onDrillDown: (payload: DrillDownPayload) => void;
+  /** 点击「未分类流水」卡片下钻到未分类明细 */
+  onDrillDownUncategorized: () => void;
+  /** 行内一键修改分类 */
+  onQuickCategoryChange: (txId: string, categoryId: string | null) => Promise<void>;
 }
 
 const PRESETS: ReadonlyArray<{ id: AnalyticsPreset; label: string }> = [
@@ -54,14 +56,14 @@ export function OverviewPage({
   recentTransactions,
   categories,
   accounts,
-  pendingCount,
   uncategorizedCount,
-  inboxTotal,
   onNavigate,
   onQuickAdd,
   onRefresh,
   onSelectTransaction,
   onDrillDown,
+  onDrillDownUncategorized,
+  onQuickCategoryChange,
 }: OverviewPageProps) {
   const [preset, setPreset] = useState<AnalyticsPreset>("this_month");
   const [customFrom, setCustomFrom] = useState("");
@@ -71,6 +73,7 @@ export function OverviewPage({
   const [error, setError] = useState<string | null>(null);
   const [rangeError, setRangeError] = useState<string | null>(null);
   const [range, setRange] = useState(() => resolveAnalyticsRange("this_month", "", ""));
+  const [updatingCategoryId, setUpdatingCategoryId] = useState<string | null>(null);
 
   useEffect(() => {
     const resolved = resolveAnalyticsRange(preset, customFrom, customTo);
@@ -108,14 +111,6 @@ export function OverviewPage({
     };
   }, [api, preset, customFrom, customTo, refreshKey]);
 
-  const categoryNames = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const category of categories) {
-      map.set(category.id, category.name);
-    }
-    return map;
-  }, [categories]);
-
   const accountNames = useMemo(() => {
     const map = new Map<string, string>();
     for (const account of accounts) {
@@ -138,6 +133,18 @@ export function OverviewPage({
       onSelectTransaction(res.transaction);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "流水详情加载失败");
+    }
+  };
+
+  const handleInlineCategory = async (txId: string, categoryId: string | null) => {
+    if (updatingCategoryId !== null) {
+      return;
+    }
+    setUpdatingCategoryId(txId);
+    try {
+      await onQuickCategoryChange(txId, categoryId);
+    } finally {
+      setUpdatingCategoryId(null);
     }
   };
 
@@ -250,15 +257,39 @@ export function OverviewPage({
 
         <button
           type="button"
-          onClick={() => onNavigate("inbox")}
-          className="text-left rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 p-4 hover:bg-amber-100/60 dark:hover:bg-amber-900/30 transition"
+          onClick={onDrillDownUncategorized}
+          className={`text-left rounded-xl border p-4 transition ${
+            uncategorizedCount > 0
+              ? "border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 hover:bg-amber-100/60 dark:hover:bg-amber-900/30"
+              : "border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/30 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/30"
+          }`}
         >
-          <div className="text-xs text-amber-700 dark:text-amber-300">待确认收件匣</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-            {inboxTotal} 笔
+          <div
+            className={`text-xs ${
+              uncategorizedCount > 0
+                ? "text-amber-700 dark:text-amber-300"
+                : "text-emerald-700 dark:text-emerald-300"
+            }`}
+          >
+            未分类流水
           </div>
-          <div className="mt-1 text-[11px] text-amber-600/80 dark:text-amber-400/80 tabular-nums">
-            待确认 {pendingCount} · 未分类 {uncategorizedCount}
+          <div
+            className={`mt-1 text-2xl font-semibold tabular-nums ${
+              uncategorizedCount > 0
+                ? "text-amber-700 dark:text-amber-300"
+                : "text-emerald-700 dark:text-emerald-300"
+            }`}
+          >
+            {uncategorizedCount} 笔
+          </div>
+          <div
+            className={`mt-1 text-[11px] ${
+              uncategorizedCount > 0
+                ? "text-amber-600/80 dark:text-amber-400/80"
+                : "text-emerald-600/80 dark:text-emerald-400/80"
+            }`}
+          >
+            {uncategorizedCount > 0 ? "点击前往补全分类" : "全部已分类"}
           </div>
         </button>
       </section>
@@ -322,24 +353,34 @@ export function OverviewPage({
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
               {(report?.largeExpenses ?? []).slice(0, 10).map((item) => (
                 <li key={item.id}>
-                  <button
-                    type="button"
+                  <div
+                    role="button"
+                    tabIndex={0}
                     onClick={() => void openLargeExpense(item.id)}
-                    className="flex w-full items-center gap-3 py-2 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        void openLargeExpense(item.id);
+                      }
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-3 py-2 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800/60"
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{item.merchant}</span>
                       <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5">
-                          {item.categoryName}
-                        </span>
+                        <InlineCategorySelect
+                          value={item.categoryId}
+                          categories={categories}
+                          disabled={updatingCategoryId === item.id}
+                          onChange={(nextCategoryId) => void handleInlineCategory(item.id, nextCategoryId)}
+                        />
                         <span className="tabular-nums">{formatLocalDateTime(item.occurredAt)}</span>
                       </span>
                     </span>
                     <span className="shrink-0 font-medium tabular-nums text-rose-600 dark:text-rose-400">
                       ¥{formatCents(item.amountCents)}
                     </span>
-                  </button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -374,19 +415,29 @@ export function OverviewPage({
           <ul className="divide-y divide-slate-100 dark:divide-slate-800">
             {recent.map((tx) => (
               <li key={tx.id}>
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectTransaction(tx)}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      onSelectTransaction(tx);
+                    }
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
                 >
                   <div className="min-w-0">
                     <div className="truncate text-sm font-medium">
                       {tx.merchant.trim() === "" ? "（未填写商户）" : tx.merchant}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5">
-                        {tx.categoryId ? (categoryNames.get(tx.categoryId) ?? "未知分类") : "未分类"}
-                      </span>
+                      <InlineCategorySelect
+                        value={tx.categoryId}
+                        categories={categories}
+                        disabled={updatingCategoryId === tx.id}
+                        onChange={(nextCategoryId) => void handleInlineCategory(tx.id, nextCategoryId)}
+                      />
                       <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5">
                         {tx.accountId ? (accountNames.get(tx.accountId) ?? "未知账户") : "未绑定账户"}
                       </span>
@@ -407,7 +458,7 @@ export function OverviewPage({
                   >
                     {formatTxAmount(tx)}
                   </div>
-                </button>
+                </div>
               </li>
             ))}
           </ul>

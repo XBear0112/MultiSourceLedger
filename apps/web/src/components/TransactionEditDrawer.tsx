@@ -8,9 +8,10 @@ import {
   type TxStatus,
   type TxType,
 } from "@ledger/core";
-import type { ApiClient, UpdateTransactionPatch } from "../lib/api";
-import { SOURCE_TYPE_LABELS, TX_TYPE_LABELS, formatLocalDateTime } from "../lib/format";
+import { ApiError, type ApiClient, type UpdateTransactionPatch } from "../lib/api";
+import { SOURCE_TYPE_LABELS, TX_TYPE_LABELS, formatLocalDateTime, formatTxAmount } from "../lib/format";
 import { keypadStringToCents, toLocalDateTimeInputValue } from "../lib/quick-add";
+import { buildRememberRuleInput, extractSuggestedCategoryId } from "../lib/transactions-filter";
 
 const TX_TYPE_OPTIONS: ReadonlyArray<TxType> = ["expense", "income", "transfer", "refund"];
 const DIRECTION_OPTIONS: ReadonlyArray<{ id: TxDirection; label: string }> = [
@@ -18,8 +19,7 @@ const DIRECTION_OPTIONS: ReadonlyArray<{ id: TxDirection; label: string }> = [
   { id: "in", label: "收入（in）" },
 ];
 const STATUS_OPTIONS: ReadonlyArray<{ id: TxStatus; label: string }> = [
-  { id: "confirmed", label: "已确认" },
-  { id: "pending_review", label: "待确认" },
+  { id: "confirmed", label: "正常入账" },
   { id: "archived", label: "已归档" },
 ];
 
@@ -32,11 +32,27 @@ export interface TransactionEditDrawerProps {
   onUpdated: (tx: Transaction) => void;
   /** 永久删除成功后的回调（可选）：关闭抽屉 + Toast + 触发列表/总览重拉 */
   onDeleted?: (id: string) => void;
+  /** 可选 Toast 提示（记住规则 / 合并去重等附加操作） */
+  showToast?: (text: string) => void;
+}
+
+interface SuggestionState {
+  loading: boolean;
+  error: string | null;
+  result: ReturnType<typeof extractSuggestedCategoryId> | null;
+  llmConfigured: boolean;
+}
+
+interface DuplicateState {
+  loading: boolean;
+  error: string | null;
+  candidates: Transaction[];
 }
 
 /**
- * 共用单笔详情 / 编辑抽屉（收件匣与流水明细共用）。
- * 可编辑区只覆盖业务字段；来源、官方单号、原始文本与合并来源一律只读，保证可逆追溯。
+ * 共用单笔详情 / 编辑抽屉（总览与流水明细共用）。
+ * 可编辑区只覆盖业务字段，并整合智能推荐、记住规则与疑似重复裁决；
+ * 来源、官方单号、原始文本与合并来源一律只读，保证可逆追溯。
  */
 export function TransactionEditDrawer({
   transaction,
@@ -46,6 +62,7 @@ export function TransactionEditDrawer({
   onClose,
   onUpdated,
   onDeleted,
+  showToast,
 }: TransactionEditDrawerProps) {
   const [amountInput, setAmountInput] = useState("");
   const [merchant, setMerchant] = useState("");
@@ -59,7 +76,13 @@ export function TransactionEditDrawer({
   const [rawOpen, setRawOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [dupBusy, setDupBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState<SuggestionState | null>(null);
+  const [duplicates, setDuplicates] = useState<DuplicateState | null>(null);
+  const [rememberRule, setRememberRule] = useState(false);
+  const [rulePattern, setRulePattern] = useState("");
+  const [ruleRetro, setRuleRetro] = useState(true);
 
   useEffect(() => {
     if (transaction === null) {
@@ -73,11 +96,134 @@ export function TransactionEditDrawer({
     setAccountId(transaction.accountId ?? "");
     setLocalDateTime(toLocalDateTimeInputValue(new Date(transaction.occurredAt)));
     setNote(transaction.note);
-    setStatus(transaction.status);
+    setStatus(transaction.status === "archived" ? "archived" : "confirmed");
     setRawOpen(false);
     setDeleting(false);
+    setDupBusy(false);
     setError(null);
+    setSuggestion(null);
+    setRememberRule(false);
+    setRulePattern(transaction.merchant);
+    setRuleRetro(true);
   }, [transaction]);
+
+  const duplicateIds = transaction?.possibleDuplicateIds ?? [];
+  const duplicateKey = duplicateIds.join(",");
+
+  useEffect(() => {
+    if (transaction === null || duplicateIds.length === 0) {
+      setDuplicates(null);
+      return;
+    }
+    let cancelled = false;
+    setDuplicates({ loading: true, error: null, candidates: [] });
+    (async () => {
+      const candidates: Transaction[] = [];
+      let failure: string | null = null;
+      for (const id of duplicateIds) {
+        try {
+          const res = await api.getTransaction(id);
+          if (res.transaction.status !== "archived") {
+            candidates.push(res.transaction);
+          }
+        } catch (loadError) {
+          if (loadError instanceof ApiError && loadError.status === 404) {
+            continue;
+          }
+          failure = loadError instanceof Error ? loadError.message : "疑似重复候选加载失败";
+        }
+      }
+      if (!cancelled) {
+        setDuplicates({ loading: false, error: failure, candidates });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [api, transaction?.id, duplicateKey]);
+
+  const categoryNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const category of categories) {
+      map.set(category.id, category.name);
+    }
+    return map;
+  }, [categories]);
+
+  const handleSuggest = useCallback(async () => {
+    if (transaction === null || submitting) {
+      return;
+    }
+    const parsedCents = keypadStringToCents(amountInput) ?? transaction.amountCents;
+    setSuggestion({ loading: true, error: null, result: null, llmConfigured: false });
+    try {
+      const res = await api.suggestCategory({
+        merchant: merchant.trim() || transaction.merchant,
+        amountCents: parsedCents,
+        direction,
+        txType,
+        note: note.trim(),
+      });
+      setSuggestion({
+        loading: false,
+        error: null,
+        result: extractSuggestedCategoryId(res),
+        llmConfigured: res.llmConfigured,
+      });
+    } catch (suggestError) {
+      setSuggestion({
+        loading: false,
+        error: suggestError instanceof Error ? suggestError.message : "智能推荐失败",
+        result: null,
+        llmConfigured: false,
+      });
+    }
+  }, [api, transaction, submitting, amountInput, merchant, direction, txType, note]);
+
+  const handleMergeDuplicate = useCallback(
+    async (dup: Transaction, preferMerchant: "target" | "source") => {
+      if (transaction === null || dupBusy || submitting) {
+        return;
+      }
+      setDupBusy(true);
+      setError(null);
+      try {
+        const res = await api.mergeTransaction(transaction.id, {
+          mergeFromId: dup.id,
+          preferMerchant,
+        });
+        showToast?.(preferMerchant === "target" ? "已合并并保留本条商户" : "已合并并采用对方商户");
+        onUpdated(res.transaction);
+        onClose();
+      } catch (mergeError) {
+        setError(mergeError instanceof Error ? mergeError.message : "合并失败，请稍后重试");
+      } finally {
+        setDupBusy(false);
+      }
+    },
+    [api, transaction, dupBusy, submitting, showToast, onUpdated, onClose],
+  );
+
+  const handleClearDuplicates = useCallback(async () => {
+    if (transaction === null || dupBusy || submitting) {
+      return;
+    }
+    setDupBusy(true);
+    setError(null);
+    try {
+      const res = await api.updateTransaction(transaction.id, {
+        status: "confirmed",
+        clearDuplicates: true,
+      });
+      showToast?.("已标记为非重复");
+      onUpdated(res.transaction);
+      onClose();
+    } catch (clearError) {
+      setError(clearError instanceof Error ? clearError.message : "操作失败，请稍后重试");
+    } finally {
+      setDupBusy(false);
+    }
+  }, [api, transaction, dupBusy, submitting, showToast, onUpdated, onClose]);
 
   // 未归档账户可选；原绑定账户即使已归档也保留，避免静默丢绑定
   const accountOptions = useMemo(() => {
@@ -122,10 +268,33 @@ export function TransactionEditDrawer({
       status,
     };
 
+    const builtRule =
+      rememberRule && categoryId !== ""
+        ? buildRememberRuleInput({
+            merchant: rulePattern.trim() || merchant.trim(),
+            categoryId,
+            txType,
+            applyRetroactively: ruleRetro,
+          })
+        : null;
+    if (builtRule && !builtRule.ok) {
+      setError(builtRule.error);
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
       const res = await api.updateTransaction(transaction.id, patch);
+      if (builtRule && builtRule.ok) {
+        const ruleRes = await api.createRule(builtRule.input);
+        const updated = ruleRes.backfill?.updated ?? 0;
+        showToast?.(
+          ruleRetro
+            ? `已记住规则「${builtRule.input.name}」，回溯更新 ${updated} 笔`
+            : `已记住规则「${builtRule.input.name}」`,
+        );
+      }
       onUpdated(res.transaction);
       onClose();
     } catch (submitError) {
@@ -146,6 +315,10 @@ export function TransactionEditDrawer({
     accountId,
     note,
     status,
+    rememberRule,
+    rulePattern,
+    ruleRetro,
+    showToast,
     onUpdated,
     onClose,
   ]);
@@ -290,6 +463,151 @@ export function TransactionEditDrawer({
             </label>
           </div>
 
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={submitting || !(merchant.trim() || transaction.merchant.trim())}
+                onClick={() => void handleSuggest()}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                {suggestion?.loading ? "推荐中…" : "智能推荐分类"}
+              </button>
+              {suggestion?.result && suggestion.result.categoryId !== null && (
+                <button
+                  type="button"
+                  onClick={() => setCategoryId(suggestion.result?.categoryId ?? "")}
+                  className="rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
+                >
+                  填入：{categoryNameById.get(suggestion.result.categoryId) ?? "未知分类"}
+                </button>
+              )}
+            </div>
+            {suggestion?.error && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{suggestion.error}</p>
+            )}
+            {suggestion !== null && !suggestion.loading && suggestion.result !== null && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {suggestion.result.categoryId !== null
+                  ? `${suggestion.result.sourceLabel}${
+                      suggestion.result.confidence !== null
+                        ? `（置信度 ${Math.round(suggestion.result.confidence * 100)}%）`
+                        : ""
+                    }`
+                  : suggestion.result.txType !== null
+                    ? `${suggestion.result.sourceLabel} → 建议类型：${TX_TYPE_LABELS[suggestion.result.txType]}`
+                    : suggestion.llmConfigured
+                      ? "未命中规则或历史记录，LLM 也未给出可用建议"
+                      : "未命中规则或历史记录，且未配置 BYOK LLM"}
+              </p>
+            )}
+          </div>
+
+          {categoryId !== "" && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-2.5 space-y-2">
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={rememberRule}
+                  onChange={(event) => {
+                    setRememberRule(event.target.checked);
+                    if (event.target.checked && rulePattern.trim() === "") {
+                      setRulePattern(merchant.trim() || transaction.merchant);
+                    }
+                  }}
+                />
+                保存时记住为自动分类规则
+              </label>
+              {rememberRule && (
+                <div className="space-y-2 pl-5">
+                  <input
+                    type="text"
+                    value={rulePattern}
+                    onChange={(event) => setRulePattern(event.target.value)}
+                    placeholder="商户关键词"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-emerald-500"
+                  />
+                  <label className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <input
+                      type="checkbox"
+                      checked={ruleRetro}
+                      onChange={(event) => setRuleRetro(event.target.checked)}
+                    />
+                    同时回溯历史未分类流水
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
+
+          {duplicateIds.length > 0 && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                  疑似重复（{duplicateIds.length} 个候选）
+                </div>
+                <button
+                  type="button"
+                  disabled={dupBusy || submitting}
+                  onClick={() => void handleClearDuplicates()}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  非重复，清除标记
+                </button>
+              </div>
+              {duplicates?.loading && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">正在加载候选流水…</p>
+              )}
+              {duplicates?.error && (
+                <p className="text-xs text-rose-600 dark:text-rose-400">{duplicates.error}</p>
+              )}
+              {duplicates !== null &&
+                !duplicates.loading &&
+                duplicates.candidates.length === 0 &&
+                !duplicates.error && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">候选流水均已归档或不存在</p>
+                )}
+              {duplicates?.candidates.map((dup) => (
+                <div key={dup.id} className="space-y-2 rounded-lg bg-white dark:bg-slate-900 p-2.5 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-medium text-slate-500 dark:text-slate-400">当前流水</div>
+                      <div className="truncate">{transaction.merchant || "未填写商户"}</div>
+                      <div className="tabular-nums">{formatTxAmount(transaction)}</div>
+                      <div>{formatLocalDateTime(transaction.occurredAt)}</div>
+                      <div>{SOURCE_TYPE_LABELS[transaction.sourceType]}</div>
+                    </div>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-medium text-amber-700 dark:text-amber-300">疑似重复候选</div>
+                      <div className="truncate">{dup.merchant || "未填写商户"}</div>
+                      <div className="tabular-nums">{formatTxAmount(dup)}</div>
+                      <div>{formatLocalDateTime(dup.occurredAt)}</div>
+                      <div>{SOURCE_TYPE_LABELS[dup.sourceType]}</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={dupBusy || submitting}
+                      onClick={() => void handleMergeDuplicate(dup, "target")}
+                      className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      合并保留本条
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dupBusy || submitting}
+                      onClick={() => void handleMergeDuplicate(dup, "source")}
+                      className="rounded-lg border border-emerald-500 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-50"
+                    >
+                      合并并采用对方商户
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <label className="block text-xs text-slate-500 dark:text-slate-400">
             发生时间
             <input
@@ -334,7 +652,7 @@ export function TransactionEditDrawer({
           {transaction.enrichedFromMerchant && (
             <div>商户补强前原值：{transaction.enrichedFromMerchant}</div>
           )}
-          {transaction.reviewReason && <div>待确认原因：{transaction.reviewReason}</div>}
+          {transaction.reviewReason && <div>重复提示：{transaction.reviewReason}</div>}
 
           {transaction.rawPayload && (
             <div>

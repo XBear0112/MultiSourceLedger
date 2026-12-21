@@ -1,13 +1,16 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import {
+  applyHistoryToUncategorized,
   applyRulesToUncategorized,
+  classifyByHistory,
   classifyMerchant,
   computeSourceHash,
   formatCents,
   ingestDraftsWithRepository,
   parseAmountToCents,
   parseOcrRawText,
+  summarizeLearnedMerchantPatterns,
   validateRulePattern,
   type Account,
   type AccountKind,
@@ -1203,7 +1206,22 @@ export function createApp(deps: AppDeps = {}) {
       }
     }
 
+    if (body.includeHistory !== undefined && typeof body.includeHistory !== "boolean") {
+      return c.json({ ok: false, error: "includeHistory must be a boolean" }, 400);
+    }
+
     const result = await applyRulesToUncategorized(repo, { ruleId, now: nowIso });
+    if (body.includeHistory === true && !ruleId) {
+      const historyRes = await applyHistoryToUncategorized(repo, { now: nowIso });
+      return c.json({
+        ok: true,
+        scanned: result.scanned,
+        updated: result.updated + historyRes.updated,
+        updatedIds: [...result.updatedIds, ...historyRes.updatedIds],
+        ruleUpdated: result.updated,
+        historyUpdated: historyRes.updated,
+      });
+    }
     return c.json({ ok: true, ...result });
   });
 
@@ -1372,14 +1390,42 @@ export function createApp(deps: AppDeps = {}) {
     const classifier = resolveLlmClassifier(c);
     const match = classifyMerchant(merchant, rules);
     if (match) {
-      // 规则命中短路：绝不调用 LLM，但 llmConfigured 如实反映配置状态
+      // 规则命中短路：绝不调用历史或 LLM，但 llmConfigured 如实反映配置状态
       return c.json({
         ok: true,
         source: "rule",
         match,
+        historyMatch: null,
         suggestion: null,
         llmConfigured: Boolean(classifier),
       });
+    }
+
+    const categories = await repo.listCategories!();
+    if (repo.listMerchantCategoryStats) {
+      const stats = await repo.listMerchantCategoryStats();
+      if (stats.length > 0) {
+        const allowedCategoryIds = new Set(categories.map((category) => category.id));
+        const historyMatch = classifyByHistory(
+          {
+            merchant,
+            ...(typeof body.txType === "string" ? { txType: body.txType as TxType } : {}),
+            allowedCategoryIds,
+          },
+          stats,
+          { minConfidence: 0.6 },
+        );
+        if (historyMatch) {
+          return c.json({
+            ok: true,
+            source: "history",
+            match: null,
+            historyMatch,
+            suggestion: null,
+            llmConfigured: Boolean(classifier),
+          });
+        }
+      }
     }
 
     if (!classifier) {
@@ -1387,12 +1433,12 @@ export function createApp(deps: AppDeps = {}) {
         ok: true,
         source: "none",
         match: null,
+        historyMatch: null,
         suggestion: null,
         llmConfigured: false,
       });
     }
 
-    const categories = await repo.listCategories!();
     let suggestion = null;
     try {
       suggestion = await classifier.suggest({
@@ -1411,9 +1457,45 @@ export function createApp(deps: AppDeps = {}) {
       ok: true,
       source: suggestion ? "llm" : "none",
       match: null,
+      historyMatch: null,
       suggestion: suggestion ?? null,
       llmConfigured: true,
     });
+  });
+
+  app.get("/api/classify/history-patterns", async (c) => {
+    const guard = await guardLedger(c);
+    if (!guard.repo) {
+      return c.json(
+        { ok: false, error: guard.status === 503 ? "Server database is not configured" : "Unauthorized" },
+        guard.status === 503 ? 503 : 401,
+      );
+    }
+    const repo = guard.repo;
+    if (!repo.listMerchantCategoryStats) {
+      return c.json({ ok: true, items: [] });
+    }
+
+    const [stats, categories, enabledRules] = await Promise.all([
+      repo.listMerchantCategoryStats(),
+      repo.listCategories!(),
+      repo.listClassificationRules!({ enabledOnly: true }),
+    ]);
+    const allowedCategoryIds = new Set(categories.map((category) => category.id));
+    const patterns = summarizeLearnedMerchantPatterns(stats, {
+      limit: 30,
+      allowedCategoryIds,
+    });
+    const items = patterns.map((pattern) => {
+      const ruleMatch = classifyMerchant(pattern.merchant, enabledRules);
+      return {
+        ...pattern,
+        coveredByRuleId: ruleMatch ? ruleMatch.ruleId : null,
+        coveredByRuleName: ruleMatch ? ruleMatch.ruleName : null,
+      };
+    });
+
+    return c.json({ ok: true, items });
   });
 
   // ---------------------------------------------------------------- M2-A：单笔编辑 / 批量更新 / 手动合并 / 账户

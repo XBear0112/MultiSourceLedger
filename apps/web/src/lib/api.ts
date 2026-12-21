@@ -5,6 +5,8 @@ import type {
   Category,
   ClassificationMatch,
   ClassificationRule,
+  HistoryClassificationMatch,
+  LearnedMerchantPattern,
   RuleMatchMode,
   AnalyticsGranularity,
   AnalyticsReport,
@@ -251,7 +253,15 @@ export interface CreateRuleResponse {
   backfill: ApplyRulesResult | null;
 }
 
-export type ApplyRulesResponse = { ok: true } & ApplyRulesResult;
+export type ApplyRulesResponse = { ok: true } & ApplyRulesResult & {
+  ruleUpdated?: number;
+  historyUpdated?: number;
+};
+
+export type HistoryPatternItem = LearnedMerchantPattern & {
+  coveredByRuleId: string | null;
+  coveredByRuleName: string | null;
+};
 
 export interface SuggestCategoryInput {
   merchant: string;
@@ -264,8 +274,9 @@ export interface SuggestCategoryInput {
 
 export interface SuggestCategoryResponse {
   ok: true;
-  source: "rule" | "llm" | "none";
+  source: "rule" | "history" | "llm" | "none";
   match: ClassificationMatch | null;
+  historyMatch?: HistoryClassificationMatch | null;
   suggestion: unknown;
   llmConfigured: boolean;
 }
@@ -317,7 +328,8 @@ export interface ApiClient {
   createRule(input: CreateRuleInput): Promise<CreateRuleResponse>;
   updateRule(id: string, patch: UpdateRulePatch): Promise<{ ok: true; rule: ClassificationRule }>;
   deleteRule(id: string): Promise<OkResponse>;
-  applyRules(ruleId?: string): Promise<ApplyRulesResponse>;
+  applyRules(options?: string | { ruleId?: string; includeHistory?: boolean }): Promise<ApplyRulesResponse>;
+  listHistoryPatterns(): Promise<HistoryPatternItem[]>;
   suggestCategory(input: SuggestCategoryInput): Promise<SuggestCategoryResponse>;
 
   getAnalytics(params: {
@@ -537,11 +549,22 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       }),
     deleteRule: (id: string) =>
       request<OkResponse>(`/api/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    applyRules: (ruleId?: string) =>
+    applyRules: (options) =>
       request<ApplyRulesResponse>("/api/rules/apply", {
         method: "POST",
-        body: ruleId === undefined ? {} : { ruleId },
+        body:
+          options === undefined
+            ? {}
+            : typeof options === "string"
+              ? { ruleId: options }
+              : options,
       }),
+    listHistoryPatterns: async () => {
+      const res = await request<{ ok: true; items: HistoryPatternItem[] }>(
+        "/api/classify/history-patterns",
+      );
+      return res.items;
+    },
     suggestCategory: (input: SuggestCategoryInput) =>
       request<SuggestCategoryResponse>("/api/classify/suggest", { method: "POST", body: input }),
 
